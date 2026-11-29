@@ -191,13 +191,9 @@ app.use((req, res, next) => {
 
   res.setHeader('Vary', 'Origin');
 
-  if (isAllowed) {
-    if (origin && lowerOrigin !== 'null') {
-      res.setHeader('Access-Control-Allow-Origin', origin);
-      res.setHeader('Access-Control-Allow-Credentials', 'true');
-    } else {
-      res.setHeader('Access-Control-Allow-Origin', '*');
-    }
+  if (isAllowed && origin && lowerOrigin !== 'null') {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
   }
 
   res.setHeader(

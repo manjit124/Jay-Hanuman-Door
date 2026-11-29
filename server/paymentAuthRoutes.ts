@@ -254,7 +254,14 @@ export function registerPaymentAndOtpRoutes(
   });
 
   app.post('/api/customer-auth/logout', (req, res) => {
-    const { token } = extractCustomerToken(req);
+    const { token, viaCookie } = extractCustomerToken(req);
+    if (viaCookie && !isSafeCookieMutation(req)) {
+      return res.status(403).json({
+        success: false,
+        errorCode: 'CSRF_CHECK_FAILED',
+        error: 'Invalid request origin for logout action.',
+      });
+    }
     if (token) {
       revokeCustomerSession(token);
     }

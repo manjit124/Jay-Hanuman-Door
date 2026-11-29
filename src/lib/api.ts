@@ -469,9 +469,16 @@ export function isCapacitorOrNative(): boolean {
       : typeof cap?.getPlatform === 'function'
       ? cap.getPlatform() === 'android' || cap.getPlatform() === 'ios'
       : false;
+  const protocol = window.location.protocol;
+  const hostname = window.location.hostname;
+  const port = window.location.port;
   const isNativeProtocol =
-    window.location.protocol === 'capacitor:' || window.location.protocol === 'ionic:';
-  return isCapNative || isNativeProtocol;
+    protocol === 'capacitor:' || protocol === 'ionic:' || protocol === 'file:';
+  // Capacitor Android uses androidScheme: "https" -> https://localhost (no port)
+  const isCapacitorHttpsLocalhost = protocol === 'https:' && hostname === 'localhost' && !port;
+  const isAndroidWebViewLocalhost =
+    hostname === 'localhost' && /\bwv\b/i.test(typeof navigator !== 'undefined' ? navigator.userAgent || '' : '');
+  return isCapNative || isNativeProtocol || isCapacitorHttpsLocalhost || isAndroidWebViewLocalhost;
 }
 
 /**

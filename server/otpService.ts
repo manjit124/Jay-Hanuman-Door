@@ -194,13 +194,28 @@ export async function sendViaApitxt(params: {
         parsed.success === false ||
         parsed.error === true);
 
-    if (!response.ok || explicitFailure) {
-      const upstreamHint = String(parsed?.code || parsed?.status || '').slice(0, 40);
+    const requestId =
+      parsed?.data?.request_id ||
+      parsed?.request_id ||
+      parsed?.id ||
+      '';
+
+    const explicitSuccess =
+      parsed !== null &&
+      !explicitFailure &&
+      (statusStr === 'success' ||
+        statusStr === 'ok' ||
+        statusStr === 'sent' ||
+        parsed.success === true ||
+        Boolean(requestId));
+
+    if (!response.ok || !explicitSuccess) {
+      const upstreamHint = String(parsed?.code || parsed?.status || (parsed === null ? 'non_json_response' : '')).slice(0, 40);
       console.warn(
         `[OTP][APITXT] Dispatch failed for ${masked} (HTTP ${response.status}${upstreamHint ? `, status=${upstreamHint}` : ''})`
       );
 
-      if (response.status === 401 || response.status === 403) {
+      if (response.status === 401 || response.status === 403 || statusStr.includes('auth') || statusStr.includes('key')) {
         return {
           sent: false,
           provider: 'apitxt',
@@ -208,7 +223,7 @@ export async function sendViaApitxt(params: {
           error: 'OTP SMS gateway authentication failed on the server. Please check the APITXT_API_KEY configuration.',
         };
       }
-      if (response.status === 402) {
+      if (response.status === 402 || statusStr.includes('balance') || statusStr.includes('credit')) {
         return {
           sent: false,
           provider: 'apitxt',
@@ -240,18 +255,12 @@ export async function sendViaApitxt(params: {
       };
     }
 
-    const requestId =
-      parsed?.data?.request_id ||
-      parsed?.request_id ||
-      parsed?.id ||
-      'apitxt_dispatched';
-
     console.info(`[OTP][APITXT] OTP dispatched successfully to ${masked}`);
 
     return {
       sent: true,
       provider: 'apitxt',
-      providerRequestId: String(requestId),
+      providerRequestId: String(requestId || 'apitxt_dispatched'),
     };
   } catch (err: any) {
     const errType = err?.name === 'TimeoutError' ? 'timeout' : 'network';

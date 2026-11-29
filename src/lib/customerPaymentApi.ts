@@ -31,7 +31,7 @@ function customerHeaders(includeJson = true): Record<string, string> {
   }
   const token = getCustomerMemoryToken();
   if (token) {
-    headers.Authorization = `Bearer ${token}`;
+    headers['X-Customer-Token'] = token;
   }
   return headers;
 }

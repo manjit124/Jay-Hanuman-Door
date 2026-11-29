@@ -5,6 +5,7 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.os.Build;
 import android.os.Bundle;
+import android.webkit.CookieManager;
 import android.webkit.WebView;
 import com.getcapacitor.BridgeActivity;
 
@@ -16,7 +17,37 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(PlayBillingPlugin.class);
         super.onCreate(savedInstanceState);
+        configureSessionCookies();
         clearStaleWebViewHttpCacheOnUpgrade();
+    }
+
+    @Override
+    public void onPause() {
+        super.onPause();
+        try {
+            CookieManager.getInstance().flush();
+        } catch (Exception ignored) {
+            // Non-fatal on restricted WebView environments
+        }
+    }
+
+    /**
+     * Enables persistent HttpOnly session cookies between the Capacitor Android origin
+     * (https://localhost) and the production Cloud Run HTTPS backend so customer OTP
+     * login sessions remain active across app restarts without storing tokens in localStorage.
+     */
+    private void configureSessionCookies() {
+        try {
+            CookieManager cookieManager = CookieManager.getInstance();
+            cookieManager.setAcceptCookie(true);
+            WebView webView = getBridge() != null ? getBridge().getWebView() : null;
+            if (webView != null) {
+                cookieManager.setAcceptThirdPartyCookies(webView, true);
+            }
+            cookieManager.flush();
+        } catch (Exception ignored) {
+            // Never block app startup if WebView CookieManager is unavailable
+        }
     }
 
     /**
