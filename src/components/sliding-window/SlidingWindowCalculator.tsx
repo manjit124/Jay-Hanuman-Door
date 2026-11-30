@@ -218,7 +218,7 @@ export const SlidingWindowCalculator: React.FC<SlidingWindowCalculatorProps> = (
   const [isCalculatingSingle, setIsCalculatingSingle] = useState<boolean>(false);
   const [isCalculatingBulk, setIsCalculatingBulk] = useState<boolean>(false);
 
-  // Refs synced with latest user measurements so auto-calculation after OTP login uses exact preserved values
+  // Refs synced with latest user measurements
   const singleWindowRef = useRef<SlidingWindowInput>(singleWindow);
   const bulkWindowsRef = useRef<SlidingWindowInput[]>(bulkWindows);
   useEffect(() => {
@@ -228,31 +228,14 @@ export const SlidingWindowCalculator: React.FC<SlidingWindowCalculatorProps> = (
     bulkWindowsRef.current = bulkWindows;
   }, [bulkWindows]);
 
-  // Immediately clear all displayed calculation results when customer logs out
-  useEffect(() => {
-    if (!currentCustomer) {
-      setSingleResult(null);
-      setBulkResultsById({});
-      setActiveDrawingResult(null);
-      setViewingProject(null);
-      setShowNotebookScanner(false);
-    }
-  }, [currentCustomer]);
-
   // Launch Photo Measurement Scanner when triggered from Home screen
   const lastScannerTokenRef = useRef<number>(0);
   useEffect(() => {
     if (scannerLaunchToken > 0 && scannerLaunchToken !== lastScannerTokenRef.current) {
       lastScannerTokenRef.current = scannerLaunchToken;
-      if (!currentCustomer && onRequireCalculationLogin) {
-        onRequireCalculationLogin(() => {
-          setShowNotebookScanner(true);
-        });
-      } else {
-        setShowNotebookScanner(true);
-      }
+      setShowNotebookScanner(true);
     }
-  }, [scannerLaunchToken, currentCustomer, onRequireCalculationLogin]);
+  }, [scannerLaunchToken]);
 
   const showNotice = useCallback((type: 'success' | 'error', message: string) => {
     setStatusNotice({ type, message });
@@ -402,13 +385,6 @@ export const SlidingWindowCalculator: React.FC<SlidingWindowCalculatorProps> = (
         }, 350);
       }
     } catch (err: any) {
-      if (err?.code === 'CUSTOMER_AUTH_REQUIRED' || err?.status === 401) {
-        setSingleResult(null);
-        if (onRequireCalculationLogin) {
-          onRequireCalculationLogin(() => runServerSingleCalculation());
-          return;
-        }
-      }
       showNotice('error', err?.message || 'Could not calculate fabrication cutting sizes.');
     } finally {
       setIsCalculatingSingle(false);
@@ -416,10 +392,6 @@ export const SlidingWindowCalculator: React.FC<SlidingWindowCalculatorProps> = (
   };
 
   const handleCalculateSingleWindow = () => {
-    if (!currentCustomer && onRequireCalculationLogin) {
-      onRequireCalculationLogin(() => runServerSingleCalculation());
-      return;
-    }
     void runServerSingleCalculation();
   };
 
@@ -504,12 +476,6 @@ export const SlidingWindowCalculator: React.FC<SlidingWindowCalculatorProps> = (
         setActiveDrawingResult(calc);
       }
     } catch (err: any) {
-      if (err?.code === 'CUSTOMER_AUTH_REQUIRED' || err?.status === 401) {
-        if (onRequireCalculationLogin) {
-          onRequireCalculationLogin(() => runServerBulkSingleCalculation(id, openDrawingAfter));
-          return;
-        }
-      }
       showNotice('error', err?.message || 'Could not calculate window fabrication sizes.');
     } finally {
       setIsCalculatingBulk(false);
@@ -517,18 +483,10 @@ export const SlidingWindowCalculator: React.FC<SlidingWindowCalculatorProps> = (
   };
 
   const handleCalculateBulkSingle = (id: string) => {
-    if (!currentCustomer && onRequireCalculationLogin) {
-      onRequireCalculationLogin(() => runServerBulkSingleCalculation(id, false));
-      return;
-    }
     void runServerBulkSingleCalculation(id, false);
   };
 
   const handleOpenBulkDrawing = (id: string) => {
-    if (!currentCustomer && onRequireCalculationLogin) {
-      onRequireCalculationLogin(() => runServerBulkSingleCalculation(id, true));
-      return;
-    }
     void runServerBulkSingleCalculation(id, true);
   };
 
@@ -583,13 +541,6 @@ export const SlidingWindowCalculator: React.FC<SlidingWindowCalculatorProps> = (
         }, 350);
       }
     } catch (err: any) {
-      if (err?.code === 'CUSTOMER_AUTH_REQUIRED' || err?.status === 401) {
-        setBulkResultsById({});
-        if (onRequireCalculationLogin) {
-          onRequireCalculationLogin(() => runServerBulkAllCalculation());
-          return;
-        }
-      }
       showNotice('error', err?.message || 'Could not calculate bulk windows.');
     } finally {
       setIsCalculatingBulk(false);
@@ -597,31 +548,22 @@ export const SlidingWindowCalculator: React.FC<SlidingWindowCalculatorProps> = (
   };
 
   const handleCalculateBulkAll = () => {
-    if (!currentCustomer && onRequireCalculationLogin) {
-      onRequireCalculationLogin(() => runServerBulkAllCalculation());
-      return;
-    }
     void runServerBulkAllCalculation();
   };
 
   const orderedBulkResults = useMemo(() => {
-    if (!currentCustomer) return [];
     return bulkWindows
       .map(w => bulkResultsById[w.id])
       .filter((r): r is SlidingWindowCalculationResult => Boolean(r));
-  }, [bulkWindows, bulkResultsById, currentCustomer]);
+  }, [bulkWindows, bulkResultsById]);
 
   const hasValidBulkResults = useMemo(
     () => orderedBulkResults.some(r => r.isValid),
     [orderedBulkResults]
   );
 
-  // Open AI Notebook Photo Scanner (requires verified mobile OTP login)
+  // Open AI Notebook Photo Scanner
   const handleOpenNotebookScanner = () => {
-    if (!currentCustomer && onRequireCalculationLogin) {
-      onRequireCalculationLogin(() => setShowNotebookScanner(true));
-      return;
-    }
     setShowNotebookScanner(true);
   };
 
@@ -676,30 +618,16 @@ export const SlidingWindowCalculator: React.FC<SlidingWindowCalculatorProps> = (
           );
         }
       } catch (err: any) {
-        if (err?.code === 'CUSTOMER_AUTH_REQUIRED' || err?.status === 401) {
-          if (onRequireCalculationLogin) {
-            onRequireCalculationLogin(() => computeScanned());
-            return;
-          }
-        }
         showNotice('error', err?.message || 'Could not calculate scanned windows.');
       }
     };
 
-    if (!currentCustomer && onRequireCalculationLogin) {
-      onRequireCalculationLogin(() => computeScanned());
-      return;
-    }
     await computeScanned();
   };
 
   // Save Project (works from either Single or Bulk tab)
   const handleSaveProject = async (windowsToSave: SlidingWindowInput[]) => {
     if (windowsToSave.length === 0) return;
-    if (!currentCustomer && onRequireCalculationLogin) {
-      onRequireCalculationLogin(() => handleSaveProject(windowsToSave));
-      return;
-    }
     setIsSavingProject(true);
     try {
       const saved = await saveSlidingWindowProjectApi({
@@ -757,12 +685,9 @@ export const SlidingWindowCalculator: React.FC<SlidingWindowCalculatorProps> = (
     try {
       const updated = await updateFabricationProfileApi(id, updates);
       setProfiles(prev => prev.map(p => (p.id === id ? updated : p)));
-      // Re-calculate active single preview on server ONLY if already authenticated & displayed
       if (singleWindow.profileId === id) {
-        if (currentCustomer && singleResult) {
+        if (singleResult) {
           void runServerSingleCalculation();
-        } else {
-          setSingleResult(null);
         }
       }
       showNotice('success', `Saved changes to "${updated.name}". Old saved projects remain unchanged.`);
@@ -829,10 +754,8 @@ export const SlidingWindowCalculator: React.FC<SlidingWindowCalculatorProps> = (
       const reset = await resetFabricationProfileApi(id);
       setProfiles(prev => prev.map(p => (p.id === id ? reset : p)));
       if (singleWindow.profileId === id) {
-        if (currentCustomer && singleResult) {
+        if (singleResult) {
           void runServerSingleCalculation();
-        } else {
-          setSingleResult(null);
         }
       }
       showNotice('success', `Reset "${reset.name}" to standard factory defaults.`);
@@ -1535,9 +1458,9 @@ export const SlidingWindowCalculator: React.FC<SlidingWindowCalculatorProps> = (
               </div>
             </div>
 
-            {/* Right Column: Authenticated Calculation Report (Section 8) */}
+            {/* Right Column: Calculation Report (Section 8) */}
             <div className="lg:col-span-7">
-              {currentCustomer && singleResult ? (
+              {singleResult ? (
                 <CuttingListReportView
                   results={[singleResult]}
                   projectName={projectName}
@@ -1567,22 +1490,14 @@ export const SlidingWindowCalculator: React.FC<SlidingWindowCalculatorProps> = (
               ) : (
                 <div className="bg-white border border-[#E2E8F0] rounded-xl p-8 text-center space-y-4">
                   <div className="w-12 h-12 rounded-2xl bg-[#EFF6FF] border border-[#BFDBFE] flex items-center justify-center mx-auto">
-                    {currentCustomer ? (
-                      <Calculator className="w-6 h-6 text-[#0B5ED7]" />
-                    ) : (
-                      <Lock className="w-6 h-6 text-[#F97316]" />
-                    )}
+                    <Calculator className="w-6 h-6 text-[#0B5ED7]" />
                   </div>
                   <div className="space-y-1.5 max-w-md mx-auto">
                     <h3 className="text-base font-bold text-[#0A2540]">
-                      {currentCustomer
-                        ? 'Ready to Calculate Cutting Sizes'
-                        : 'Fabrication Cutting List Locked'}
+                      Ready to Calculate Cutting Sizes
                     </h3>
                     <p className="text-xs text-[#475569] leading-relaxed">
-                      {currentCustomer
-                        ? `Entered opening ${singleWindow.windowNumber}: ${singleWindow.width} × ${singleWindow.height} ${singleWindow.unit} (${singleWindow.trackType}). Click "Calculate Fabrication Sizes" to generate your cutting dimensions, bearing positions, and technical drawing.`
-                        : `Your window measurements (${singleWindow.width} × ${singleWindow.height} ${singleWindow.unit}, ${singleWindow.trackType}) are preserved. Click "Calculate Fabrication Sizes" and sign in with your mobile number to view cutting results.`}
+                      Entered opening {singleWindow.windowNumber}: {singleWindow.width} × {singleWindow.height} {singleWindow.unit} ({singleWindow.trackType}). Click "Calculate Fabrication Sizes" to generate your cutting dimensions, bearing positions, and technical drawing.
                     </p>
                   </div>
                   <button
@@ -1696,7 +1611,7 @@ export const SlidingWindowCalculator: React.FC<SlidingWindowCalculatorProps> = (
 
             <BulkWindowEntryTable
               windows={bulkWindows}
-              resultsById={currentCustomer ? bulkResultsById : {}}
+              resultsById={bulkResultsById}
               profiles={profiles}
               defaultUnit={userSettings.defaultUnit}
               onAddWindows={handleAddBulkWindows}

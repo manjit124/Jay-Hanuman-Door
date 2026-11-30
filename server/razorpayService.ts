@@ -1,7 +1,6 @@
 import crypto from 'crypto';
 import { getDb, saveDb } from './db.ts';
 import { CREDIT_PACKS, type CreditPack } from '../src/lib/creditManager.ts';
-import { normalizeIndianMobile } from './otpService.ts';
 import type {
   CalculationInput,
   CalculationResult,
@@ -13,6 +12,28 @@ import type {
   PaymentTransaction,
   RazorpayMode,
 } from '../src/types.ts';
+
+export function normalizeIndianMobile(raw: unknown): string {
+  const digits = String(raw || '').replace(/\D/g, '');
+  if (digits.length === 12 && digits.startsWith('91')) {
+    return digits.slice(2);
+  }
+  if (digits.length === 11 && digits.startsWith('0')) {
+    return digits.slice(1);
+  }
+  if (digits.length === 10 && /^[6-9]\d{9}$/.test(digits)) {
+    return digits;
+  }
+  return '';
+}
+
+export interface PaymentCustomerRef {
+  id: string;
+  name: string;
+  mobile: string;
+  email?: string;
+  city?: string;
+}
 
 export interface PricingCalculators {
   performCalculation: (input: CalculationInput) => CalculationResult;
@@ -97,7 +118,6 @@ export function getPublicPaymentConfig() {
     checkoutBrandName: db.settings?.businessName || 'WindowCut Pro',
     checkoutDescription: 'WindowCut Pro — Sliding Window Fabrication Calculator',
     checkoutThemeColor: '#0B5ED7',
-    smsProvider: 'apitxt' as const,
   };
 
   return {
@@ -162,7 +182,6 @@ export function updateAdminPaymentSettings(updates: {
     checkoutBrandName: db.settings?.businessName || 'WindowCut Pro',
     checkoutDescription: 'WindowCut Pro — Sliding Window Fabrication Calculator',
     checkoutThemeColor: '#0B5ED7',
-    smsProvider: 'apitxt',
   };
 
   if (updates.mode !== undefined) {
@@ -199,7 +218,6 @@ export function updateAdminPaymentSettings(updates: {
   if (typeof updates.checkoutThemeColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(updates.checkoutThemeColor.trim())) {
     current.checkoutThemeColor = updates.checkoutThemeColor.trim();
   }
-  current.smsProvider = 'apitxt';
   current.updatedAt = new Date().toISOString();
 
   db.paymentSettings = current;
@@ -484,7 +502,7 @@ export function verifyRazorpayWebhookSignature(params: {
  * Creates a real Razorpay Order via backend API using strictly server-verified pricing.
  */
 export async function createRazorpayOrderForCustomer(params: {
-  customer: CustomerAccount;
+  customer: CustomerAccount | PaymentCustomerRef;
   body: {
     itemType: unknown;
     packId?: unknown;
@@ -639,7 +657,7 @@ export async function createRazorpayOrderForCustomer(params: {
       themeColor: settings?.checkoutThemeColor || '#0B5ED7',
       prefill: {
         name: params.customer.name,
-        contact: `+91${params.customer.mobile}`,
+        contact: params.customer.mobile ? `+91${params.customer.mobile}` : '',
         email: params.customer.email || '',
       },
     },
@@ -718,7 +736,7 @@ function finalizeVerifiedPaymentRecord(
  * Prevents tampering, invalid signatures, cross-user hijacking, and duplicate processing.
  */
 export async function verifyCheckoutPayment(params: {
-  customer: CustomerAccount;
+  customer: CustomerAccount | PaymentCustomerRef;
   razorpayOrderId: string;
   razorpayPaymentId: string;
   razorpaySignature: string;
@@ -751,10 +769,14 @@ export async function verifyCheckoutPayment(params: {
     };
   }
 
-  // Ownership check
+  // Ownership check when both records belong to named customer accounts
+  const reqMobile = normalizeIndianMobile(params.customer.mobile);
+  const payMobile = normalizeIndianMobile(payment.customerMobile);
+  const isGuestOrder = payment.customerId.startsWith('guest_');
   if (
+    !isGuestOrder &&
     payment.customerId !== params.customer.id &&
-    normalizeIndianMobile(payment.customerMobile) !== normalizeIndianMobile(params.customer.mobile)
+    (!reqMobile || !payMobile || payMobile !== reqMobile)
   ) {
     return {
       ok: false,
@@ -909,7 +931,7 @@ export async function verifyCheckoutPayment(params: {
  * NEVER permits setting status to 'paid' or 'refunded'.
  */
 export function recordClientFailureOrCancel(params: {
-  customer: CustomerAccount;
+  customer: CustomerAccount | PaymentCustomerRef;
   razorpayOrderId: string;
   status: 'cancelled' | 'failed';
   reason?: string;
@@ -931,9 +953,13 @@ export function recordClientFailureOrCancel(params: {
     return { ok: false, statusCode: 404, error: 'Payment order not found.' };
   }
 
+  const reqMobile = normalizeIndianMobile(params.customer.mobile);
+  const payMobile = normalizeIndianMobile(payment.customerMobile);
+  const isGuestOrder = payment.customerId.startsWith('guest_');
   if (
+    !isGuestOrder &&
     payment.customerId !== params.customer.id &&
-    normalizeIndianMobile(payment.customerMobile) !== normalizeIndianMobile(params.customer.mobile)
+    (!reqMobile || !payMobile || payMobile !== reqMobile)
   ) {
     return { ok: false, statusCode: 403, error: 'Not authorized to update this payment order.' };
   }

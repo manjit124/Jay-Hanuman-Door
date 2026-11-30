@@ -39,7 +39,6 @@ import {
 } from '../types.ts';
 import {
   fetchCustomerPaymentHistory,
-  updateCustomerAccountProfile,
   type CustomerOrderSummary,
 } from '../lib/customerPaymentApi.ts';
 import { generatePaymentReceiptPDF } from '../lib/pdfGenerator.ts';
@@ -124,7 +123,7 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
     if (tab === 'notifications' && FEATURE_FLAGS.appMessages) return 'notifications';
     if (tab === 'favorites' && FEATURE_FLAGS.doorCatalogue) return 'favorites';
     if (tab === 'history') return 'history';
-    return currentCustomer ? 'account' : FEATURE_FLAGS.doorCatalogue ? 'favorites' : 'history';
+    return 'account';
   };
   const resolvedTab = resolveAllowedTab(initialTab || defaultTab);
   const handleSelectDoor = onSelectDoor || onSelectDoorForDetail || (() => {});
@@ -181,7 +180,7 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
       const [favs, calcs, payRes] = await Promise.all([
         FEATURE_FLAGS.doorCatalogue ? fetchUserFavorites() : Promise.resolve([]),
         fetchUserCalculations(),
-        currentCustomer ? fetchCustomerPaymentHistory().catch(() => null) : Promise.resolve(null),
+        fetchCustomerPaymentHistory().catch(() => null),
       ]);
       setFavoriteDoors(favs);
       setHistory(calcs);
@@ -189,10 +188,6 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
         setPayments(payRes.payments || []);
         setCustomerQuotes(payRes.quotes || []);
         setCustomerOrders(payRes.orders || []);
-      } else if (!currentCustomer) {
-        setPayments([]);
-        setCustomerQuotes([]);
-        setCustomerOrders([]);
       }
 
       // Load push notification preferences only when App Messages feature is enabled
@@ -314,48 +309,29 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
             <div>
               <div className="flex items-center gap-2 flex-wrap">
                 <h2 className="font-serif text-lg sm:text-xl font-bold text-[#1A1A1A]">
-                  {currentCustomer ? currentCustomer.name : 'Customer Account & Saved Estimates'}
+                  My Workspace &amp; Saved Estimates
                 </h2>
                 <span className="text-xs text-[#666666] font-mono">
-                  {currentCustomer ? `· +91 ${currentCustomer.mobile}` : '· Guest Session'}
+                  {entitlement?.isPremium ? '· Premium Ad-Free' : '· Free Plan'}
                 </span>
               </div>
               <p className="text-xs text-[#666666]">
-                {currentCustomer
-                  ? 'Verified mobile account — manage profile, online payments, receipts, and estimates.'
-                  : 'Sign in with your mobile number (OTP) to pay online and keep your receipts and orders synced.'}
+                Manage your Premium plan status, saved calculations, door favorites, and payment receipts — no login required.
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2">
-            {currentCustomer ? (
-              onCustomerLogout && (
-                <button
-                  id="btn-customer-logout"
-                  type="button"
-                  onClick={onCustomerLogout}
-                  className="px-3 py-1.5 rounded-lg border border-[#E5E5E5] hover:bg-stone-100 text-xs font-semibold text-[#1A1A1A] inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <LogOut className="w-3.5 h-3.5 text-[#666666]" />
-                  <span className="hidden sm:inline">Logout</span>
-                </button>
-              )
-            ) : (
-              onOpenOtpLogin && (
-                <button
-                  id="btn-modal-open-otp-login"
-                  type="button"
-                  onClick={() => {
-                    onClose();
-                    onOpenOtpLogin();
-                  }}
-                  className="px-3 py-1.5 rounded-lg bg-[#C89211] hover:bg-[#A0700B] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <LogIn className="w-3.5 h-3.5" />
-                  <span>Login with OTP</span>
-                </button>
-              )
+            {onOpenPremium && (
+              <button
+                id="btn-modal-open-premium"
+                type="button"
+                onClick={onOpenPremium}
+                className="px-3 py-1.5 rounded-lg bg-[#0B5ED7] hover:bg-[#084BB3] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Crown className="w-3.5 h-3.5" />
+                <span>{entitlement?.isPremium ? 'Premium Active' : 'Go Premium'}</span>
+              </button>
             )}
             <button
               id="close-profile-modal"
@@ -476,226 +452,106 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
 
         {/* Scrollable Tab Body */}
         <div className="overflow-y-auto p-5 sm:p-6 flex-1 space-y-6 bg-white">
-          {/* TAB 0A: CUSTOMER PROFILE */}
+          {/* TAB 0A: PLAN & WORKSPACE OVERVIEW */}
           {activeTab === 'account' && (
             <div className="space-y-5">
-              {!currentCustomer ? (
-                <div className="p-6 rounded-2xl border border-[#E5E5E5] bg-[#FAF8F4] text-center space-y-3">
-                  <Phone className="w-8 h-8 text-[#C89211] mx-auto" />
-                  <h3 className="font-serif text-lg font-bold text-[#1A1A1A]">
-                    Sign In with Your Mobile Number
-                  </h3>
-                  <p className="text-xs text-[#666666] max-w-md mx-auto leading-relaxed">
-                    Verify your 10-digit Indian mobile number with a one-time SMS OTP to manage your profile, pay online via Razorpay, and access your order &amp; payment receipts.
-                  </p>
-                  {onOpenOtpLogin && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onClose();
-                        onOpenOtpLogin();
-                      }}
-                      className="px-5 py-2.5 rounded-xl bg-[#C89211] hover:bg-[#A0700B] text-white text-xs font-semibold inline-flex items-center gap-2 cursor-pointer"
-                    >
-                      <LogIn className="w-4 h-4" />
-                      <span>Login / Register with Mobile OTP</span>
-                    </button>
-                  )}
-                </div>
-              ) : (
-                <div className="space-y-5">
-                  <div className="p-5 rounded-2xl border border-[#E5E5E5] bg-[#FAF8F4] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                    <div>
-                      <div className="text-xs text-[#666666]">Verified Customer Account</div>
-                      <h3 className="font-serif text-xl font-bold text-[#1A1A1A] mt-0.5">
-                        {currentCustomer.name}
-                      </h3>
-                      <div className="text-xs text-[#555555] font-mono mt-1">
-                        +91 {currentCustomer.mobile} · Joined{' '}
-                        {new Date(currentCustomer.createdAt).toLocaleDateString('en-IN', {
-                          day: '2-digit',
-                          month: 'short',
-                          year: 'numeric',
-                        })}
+              {(() => {
+                const isVerifiedPremium = Boolean(
+                  entitlement?.subscriptionPlan === 'premium' &&
+                  entitlement?.isPremium &&
+                  entitlement?.adsRemoved
+                );
+                const expiryIso = entitlement?.subscriptionExpiryDate || entitlement?.expiryDate || null;
+                const expiryFormatted = expiryIso
+                  ? new Date(expiryIso).toLocaleDateString('en-IN', {
+                      day: '2-digit',
+                      month: 'short',
+                      year: 'numeric',
+                    })
+                  : null;
+
+                return (
+                  <div
+                    id="profile-subscription-status-card"
+                    className={`p-4 sm:p-5 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
+                      isVerifiedPremium
+                        ? 'bg-[#ECFDF5] border-[#A7F3D0]'
+                        : 'bg-[#F8FAFC] border-[#E2E8F0]'
+                    }`}
+                  >
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <Crown
+                          className={`w-4 h-4 ${
+                            isVerifiedPremium ? 'text-[#059669]' : 'text-[#F97316]'
+                          }`}
+                        />
+                        <span className="text-xs font-bold uppercase tracking-wider text-[#64748B]">
+                          Subscription Plan
+                        </span>
+                        <span
+                          className={`text-xs font-bold ${
+                            isVerifiedPremium ? 'text-[#065F46]' : 'text-[#0A2540]'
+                          }`}
+                        >
+                          · {isVerifiedPremium ? 'Premium Plan (Active)' : 'Free Plan (Ad-Supported)'}
+                        </span>
                       </div>
+                      <p className="text-xs text-[#475569] leading-relaxed">
+                        {isVerifiedPremium
+                          ? `${entitlement?.planName || 'Ad-Free Premium'} is active${
+                              expiryFormatted ? ` until ${expiryFormatted}` : ''
+                            }. All advertisements are disabled.`
+                          : entitlement?.status === 'expired'
+                          ? 'Your previous Premium subscription expired. Free Plan and standard ads are active.'
+                          : 'You can use all calculators freely without login. Upgrade to Premium anytime to remove ads.'}
+                      </p>
+                      {entitlement?.customerEmail && (
+                        <p className="text-[11px] font-mono text-[#475569]">
+                          Purchase Email: {entitlement.customerEmail}
+                          {entitlement.paymentId ? ` · Payment ID: ${entitlement.paymentId}` : ''}
+                        </p>
+                      )}
                     </div>
-                    <div className="flex items-center gap-2">
+                    {onOpenPremium && (
                       <button
+                        id="btn-profile-upgrade-premium"
                         type="button"
-                        onClick={() => setEditingProfile(!editingProfile)}
-                        className="px-3.5 py-2 rounded-xl border border-[#E5E5E5] bg-white hover:bg-stone-50 text-xs font-semibold text-[#1A1A1A] inline-flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <Edit2 className="w-3.5 h-3.5" />
-                        <span>{editingProfile ? 'Cancel Edit' : 'Edit Profile'}</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Authoritative Subscription Plan Status Card */}
-                  {(() => {
-                    const isVerifiedPremium = Boolean(
-                      entitlement?.subscriptionPlan === 'premium' &&
-                      entitlement?.isPremium &&
-                      entitlement?.adsRemoved
-                    );
-                    const expiryIso = entitlement?.subscriptionExpiryDate || entitlement?.expiryDate || null;
-                    const expiryFormatted = expiryIso
-                      ? new Date(expiryIso).toLocaleDateString('en-IN', {
-                          day: '2-digit',
-                          month: 'short',
-                          year: 'numeric',
-                        })
-                      : null;
-
-                    return (
-                      <div
-                        id="profile-subscription-status-card"
-                        className={`p-4 sm:p-5 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
+                        onClick={onOpenPremium}
+                        className={`px-4 py-2 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 shrink-0 transition-colors cursor-pointer ${
                           isVerifiedPremium
-                            ? 'bg-[#ECFDF5] border-[#A7F3D0]'
-                            : 'bg-[#F8FAFC] border-[#E2E8F0]'
+                            ? 'bg-white hover:bg-[#F0FDF4] text-[#065F46] border border-[#A7F3D0]'
+                            : 'bg-[#0B5ED7] hover:bg-[#084BB3] text-white'
                         }`}
                       >
-                        <div className="space-y-1">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <Crown
-                              className={`w-4 h-4 ${
-                                isVerifiedPremium ? 'text-[#059669]' : 'text-[#F97316]'
-                              }`}
-                            />
-                            <span className="text-xs font-bold uppercase tracking-wider text-[#64748B]">
-                              Subscription Plan
-                            </span>
-                            <span
-                              className={`text-xs font-bold ${
-                                isVerifiedPremium ? 'text-[#065F46]' : 'text-[#0A2540]'
-                              }`}
-                            >
-                              · {isVerifiedPremium ? 'Premium Plan (Active)' : 'Free Plan (Ad-Supported)'}
-                            </span>
-                          </div>
-                          <p className="text-xs text-[#475569] leading-relaxed">
-                            {isVerifiedPremium
-                              ? `${entitlement?.planName || 'Ad-Free Premium'} is active${
-                                  expiryFormatted ? ` until ${expiryFormatted}` : ''
-                                }. All advertisements are disabled.`
-                              : entitlement?.status === 'expired'
-                              ? 'Your previous Premium subscription expired. Free Plan and standard ads are active.'
-                              : 'You are on the Free Plan with standard ads enabled. Upgrade to Premium for an ad-free workspace.'}
-                          </p>
-                        </div>
-                        {onOpenPremium && (
-                          <button
-                            id="btn-profile-upgrade-premium"
-                            type="button"
-                            onClick={onOpenPremium}
-                            className={`px-4 py-2 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 shrink-0 transition-colors cursor-pointer ${
-                              isVerifiedPremium
-                                ? 'bg-white hover:bg-[#F0FDF4] text-[#065F46] border border-[#A7F3D0]'
-                                : 'bg-[#0B5ED7] hover:bg-[#084BB3] text-white'
-                            }`}
-                          >
-                            <Crown className="w-3.5 h-3.5" />
-                            <span>{isVerifiedPremium ? 'Manage Subscription' : 'Upgrade to Premium'}</span>
-                          </button>
-                        )}
-                      </div>
-                    );
-                  })()}
-
-                  {editingProfile && (
-                    <form
-                      onSubmit={async (e) => {
-                        e.preventDefault();
-                        setSavingProfile(true);
-                        setError(null);
-                        try {
-                          const res = await updateCustomerAccountProfile({
-                            name: profileName,
-                            city: profileCity,
-                            email: profileEmail,
-                          });
-                          if (!res.success || !res.customer) {
-                            setError(res.error || 'Failed to update profile.');
-                          } else {
-                            if (onCustomerUpdated) onCustomerUpdated(res.customer);
-                            setEditingProfile(false);
-                            setSuccessMsg('Customer profile updated.');
-                            setTimeout(() => setSuccessMsg(null), 3000);
-                          }
-                        } catch (err: any) {
-                          setError(err?.message || 'Error updating profile.');
-                        } finally {
-                          setSavingProfile(false);
-                        }
-                      }}
-                      className="p-5 rounded-2xl border border-[#E5E5E5] bg-white space-y-3"
-                    >
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                        <div>
-                          <label className="block text-xs font-semibold text-[#1A1A1A] mb-1">Full Name</label>
-                          <input
-                            type="text"
-                            value={profileName}
-                            onChange={(e) => setProfileName(e.target.value)}
-                            required
-                            className="w-full px-3 py-2 rounded-xl border border-[#E5E5E5] text-xs"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-xs font-semibold text-[#1A1A1A] mb-1">City</label>
-                          <input
-                            type="text"
-                            value={profileCity}
-                            onChange={(e) => setProfileCity(e.target.value)}
-                            placeholder="Enter your city"
-                            className="w-full px-3 py-2 rounded-xl border border-[#E5E5E5] text-xs"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-xs font-semibold text-[#1A1A1A] mb-1">Email (Optional)</label>
-                          <input
-                            type="email"
-                            value={profileEmail}
-                            onChange={(e) => setProfileEmail(e.target.value)}
-                            placeholder="name@example.com"
-                            className="w-full px-3 py-2 rounded-xl border border-[#E5E5E5] text-xs"
-                          />
-                        </div>
-                      </div>
-                      <button
-                        type="submit"
-                        disabled={savingProfile}
-                        className="px-4 py-2 rounded-xl bg-[#C89211] hover:bg-[#A0700B] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <Check className="w-3.5 h-3.5" />
-                        <span>{savingProfile ? 'Saving...' : 'Save Changes'}</span>
+                        <Crown className="w-3.5 h-3.5" />
+                        <span>{isVerifiedPremium ? 'Manage / Restore Premium' : 'Upgrade to Premium'}</span>
                       </button>
-                    </form>
-                  )}
+                    )}
+                  </div>
+                );
+              })()}
 
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-                    <div className="p-4 rounded-xl border border-[#E5E5E5] bg-white">
-                      <div className="text-[#666666]">AI Wood Scan Balance</div>
-                      <div className="text-xl font-bold font-mono tabular-nums text-[#C89211] mt-1">
-                        {currentCustomer.woodScanCredits} Credits
-                      </div>
-                    </div>
-                    <div className="p-4 rounded-xl border border-[#E5E5E5] bg-white">
-                      <div className="text-[#666666]">Total Online Payments</div>
-                      <div className="text-xl font-bold font-mono tabular-nums text-[#1A1A1A] mt-1">
-                        {payments.length}
-                      </div>
-                    </div>
-                    <div className="p-4 rounded-xl border border-[#E5E5E5] bg-white">
-                      <div className="text-[#666666]">Orders &amp; Quotations</div>
-                      <div className="text-xl font-bold font-mono tabular-nums text-[#1A1A1A] mt-1">
-                        {customerOrders.length + customerQuotes.length}
-                      </div>
-                    </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                <div className="p-4 rounded-xl border border-[#E5E5E5] bg-white">
+                  <div className="text-[#666666]">Saved Door Estimates</div>
+                  <div className="text-xl font-bold font-mono tabular-nums text-[#C89211] mt-1">
+                    {history.length}
                   </div>
                 </div>
-              )}
+                <div className="p-4 rounded-xl border border-[#E5E5E5] bg-white">
+                  <div className="text-[#666666]">Recorded Payments</div>
+                  <div className="text-xl font-bold font-mono tabular-nums text-[#1A1A1A] mt-1">
+                    {payments.length}
+                  </div>
+                </div>
+                <div className="p-4 rounded-xl border border-[#E5E5E5] bg-white">
+                  <div className="text-[#666666]">Saved Doors</div>
+                  <div className="text-xl font-bold font-mono tabular-nums text-[#1A1A1A] mt-1">
+                    {favoriteDoors.length}
+                  </div>
+                </div>
+              </div>
             </div>
           )}
 
@@ -711,27 +567,9 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
                 </div>
               </div>
 
-              {!currentCustomer ? (
-                <div className="p-6 rounded-2xl border border-[#E5E5E5] bg-[#FAF8F4] text-center space-y-2.5">
-                  <p className="text-xs text-[#666666]">
-                    Sign in with your mobile number (OTP) to view your verified online payments and download receipts.
-                  </p>
-                  {onOpenOtpLogin && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onClose();
-                        onOpenOtpLogin();
-                      }}
-                      className="px-4 py-2 rounded-xl bg-[#C89211] hover:bg-[#A0700B] text-white text-xs font-semibold cursor-pointer"
-                    >
-                      Sign In with Mobile OTP
-                    </button>
-                  )}
-                </div>
-              ) : payments.length === 0 ? (
+              {payments.length === 0 ? (
                 <div className="p-8 rounded-2xl border border-[#E5E5E5] bg-[#FAF8F4] text-center text-xs text-[#666666]">
-                  No online payments yet. When you pay online for AI Wood Scan credits, Door Quotations, or Chaukhat frames, your verified receipts will appear here.
+                  No physical door or quotation payments recorded on this browser yet. For digital Premium subscriptions, open the Go Premium page to view or restore your subscription.
                 </div>
               ) : (
                 <div className="space-y-3">
@@ -819,13 +657,9 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
                 </p>
               </div>
 
-              {!currentCustomer ? (
-                <div className="p-6 rounded-2xl border border-[#E5E5E5] bg-[#FAF8F4] text-center text-xs text-[#666666]">
-                  Sign in with your mobile number (OTP) to view your order and quotation history.
-                </div>
-              ) : customerOrders.length === 0 && customerQuotes.length === 0 ? (
+              {customerOrders.length === 0 && customerQuotes.length === 0 ? (
                 <div className="p-8 rounded-2xl border border-[#E5E5E5] bg-[#FAF8F4] text-center text-xs text-[#666666]">
-                  No orders or saved quotations linked to +91 {currentCustomer.mobile} yet.
+                  No linked door orders or quotations yet. You can track any workshop order directly from the Order Tracking screen using your order number.
                 </div>
               ) : (
                 <div className="space-y-3">

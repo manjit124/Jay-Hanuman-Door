@@ -1,27 +1,22 @@
 import {
   getAdminToken,
   getApiBaseUrl,
-  getCustomerMemoryToken,
-  setCustomerMemoryToken,
+  getWorkspaceDeviceId,
 } from './api.ts';
 import type {
   CalculationInput,
-  CustomerAccount,
   PaymentItemType,
   PaymentTransaction,
-  PremiumEntitlementSummary,
   Quotation,
   RazorpayMode,
 } from '../types.ts';
-
-export { setCustomerMemoryToken, getCustomerMemoryToken };
 
 function resolveUrl(path: string): string {
   const base = getApiBaseUrl();
   return base ? `${base}${path}` : path;
 }
 
-function customerHeaders(includeJson = true): Record<string, string> {
+function publicPaymentHeaders(includeJson = true): Record<string, string> {
   const headers: Record<string, string> = {
     'X-Requested-With': 'XMLHttpRequest',
     Accept: 'application/json',
@@ -29,9 +24,9 @@ function customerHeaders(includeJson = true): Record<string, string> {
   if (includeJson) {
     headers['Content-Type'] = 'application/json';
   }
-  const token = getCustomerMemoryToken();
-  if (token) {
-    headers['X-Customer-Token'] = token;
+  const deviceId = getWorkspaceDeviceId();
+  if (deviceId) {
+    headers['X-Device-Id'] = deviceId;
   }
   return headers;
 }
@@ -51,28 +46,6 @@ function adminHeaders(includeJson = true): Record<string, string> {
   return headers;
 }
 
-async function fetchWithTimeout(
-  url: string,
-  options: RequestInit,
-  timeoutMs = 15000
-): Promise<Response> {
-  if (typeof AbortController === 'undefined') {
-    return fetch(url, options);
-  }
-  const controller = new AbortController();
-  const timerId = window.setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    return await fetch(url, { ...options, signal: controller.signal });
-  } catch (err: any) {
-    if (err?.name === 'AbortError') {
-      throw new Error('Request timed out. Please check your mobile internet connection and try again.');
-    }
-    throw new Error('Unable to reach the login server. Please check your internet connection and try again.');
-  } finally {
-    window.clearTimeout(timerId);
-  }
-}
-
 async function parseJsonSafe(res: Response): Promise<any> {
   let text = '';
   try {
@@ -90,21 +63,6 @@ async function parseJsonSafe(res: Response): Promise<any> {
   }
 }
 
-function normalizeHttpError(res: Response, data: any, fallback: string): string {
-  if (res.status === 404) {
-    return 'OTP login service is currently unavailable on the connected server (HTTP 404). Please update or redeploy the backend server and try again.';
-  }
-  if (res.status >= 500) {
-    return (typeof data?.error === 'string' && data.error.trim())
-      ? data.error
-      : `Login server error (HTTP ${res.status}). Please try again in a moment.`;
-  }
-  if (typeof data?.error === 'string' && data.error.trim()) {
-    return data.error;
-  }
-  return fallback;
-}
-
 export interface CustomerOrderSummary {
   id: string;
   orderNumber: string;
@@ -119,209 +77,8 @@ export interface CustomerOrderSummary {
   createdAt: string;
 }
 
-export interface CustomerSessionPayload {
-  authenticated: boolean;
-  customer: CustomerAccount;
-  entitlement?: PremiumEntitlementSummary;
-  payments: PaymentTransaction[];
-  quotes: Quotation[];
-  orders: CustomerOrderSummary[];
-  isNewUser?: boolean;
-}
-
-export interface SmsProviderStatusResponse {
-  provider: 'apitxt';
-  configured: boolean;
-  hasApiKey: boolean;
-  missingEnvVars: string[];
-  setupMessage: string;
-  unavailable?: boolean;
-  httpStatus?: number;
-}
-
-export async function fetchSmsProviderStatus(): Promise<SmsProviderStatusResponse> {
-  const res = await fetchWithTimeout(
-    resolveUrl('/api/customer-auth/provider-status'),
-    {
-      credentials: 'include',
-      headers: customerHeaders(false),
-    },
-    10000
-  );
-  const data = await parseJsonSafe(res);
-  if (!res.ok || typeof data?.configured !== 'boolean') {
-    return {
-      provider: 'apitxt',
-      configured: false,
-      hasApiKey: false,
-      missingEnvVars: [],
-      unavailable: true,
-      httpStatus: res.status,
-      setupMessage: normalizeHttpError(
-        res,
-        data,
-        'Unable to check OTP SMS service status right now.'
-      ),
-    };
-  }
-  return {
-    provider: 'apitxt',
-    configured: Boolean(data.configured),
-    hasApiKey: Boolean(data.hasApiKey),
-    missingEnvVars: Array.isArray(data.missingEnvVars) ? data.missingEnvVars : [],
-    setupMessage:
-      typeof data.setupMessage === 'string' && data.setupMessage.trim()
-        ? data.setupMessage
-        : 'APITXT SMS OTP provider status checked.',
-    unavailable: false,
-    httpStatus: res.status,
-  };
-}
-
-export async function sendCustomerOtp(mobile: string): Promise<{
-  success: boolean;
-  message?: string;
-  maskedMobile?: string;
-  resendAfterSeconds?: number;
-  expiresInSeconds?: number;
-  isExistingAccount?: boolean;
-  error?: string;
-  errorCode?: string;
-  missingEnvVars?: string[];
-}> {
-  const res = await fetchWithTimeout(
-    resolveUrl('/api/customer-auth/send-otp'),
-    {
-      method: 'POST',
-      credentials: 'include',
-      headers: customerHeaders(true),
-      body: JSON.stringify({ mobile }),
-    },
-    18000
-  );
-  const data = await parseJsonSafe(res);
-  if (!res.ok || data?.success !== true) {
-    return {
-      success: false,
-      error: normalizeHttpError(res, data, 'Unable to send OTP right now. Please try again.'),
-      errorCode: typeof data?.errorCode === 'string' ? data.errorCode : `HTTP_${res.status}`,
-      missingEnvVars: Array.isArray(data?.missingEnvVars) ? data.missingEnvVars : [],
-      resendAfterSeconds:
-        typeof data?.resendAfterSeconds === 'number' ? data.resendAfterSeconds : undefined,
-    };
-  }
-  return {
-    ...data,
-    success: true,
-    missingEnvVars: Array.isArray(data?.missingEnvVars) ? data.missingEnvVars : [],
-  };
-}
-
-export async function verifyCustomerOtp(params: {
-  mobile: string;
-  otp: string;
-  name?: string;
-}): Promise<{
-  success: boolean;
-  isNewUser?: boolean;
-  token?: string;
-  customer?: CustomerAccount;
-  entitlement?: PremiumEntitlementSummary;
-  payments?: PaymentTransaction[];
-  quotes?: Quotation[];
-  orders?: CustomerOrderSummary[];
-  error?: string;
-  errorCode?: string;
-  attemptsRemaining?: number;
-}> {
-  const res = await fetchWithTimeout(
-    resolveUrl('/api/customer-auth/verify-otp'),
-    {
-      method: 'POST',
-      credentials: 'include',
-      headers: customerHeaders(true),
-      body: JSON.stringify(params),
-    },
-    18000
-  );
-  const data = await parseJsonSafe(res);
-  if (!res.ok || data?.success !== true || !data?.customer) {
-    return {
-      success: false,
-      error: normalizeHttpError(res, data, 'OTP verification failed. Please check the code and try again.'),
-      errorCode: typeof data?.errorCode === 'string' ? data.errorCode : `HTTP_${res.status}`,
-      attemptsRemaining:
-        typeof data?.attemptsRemaining === 'number' ? data.attemptsRemaining : undefined,
-    };
-  }
-  if (data.token) {
-    setCustomerMemoryToken(data.token);
-  }
-  return {
-    ...data,
-    success: true,
-    payments: Array.isArray(data.payments) ? data.payments : [],
-    quotes: Array.isArray(data.quotes) ? data.quotes : [],
-    orders: Array.isArray(data.orders) ? data.orders : [],
-  };
-}
-
-export async function fetchCurrentCustomerSession(): Promise<CustomerSessionPayload | null> {
-  try {
-    const res = await fetchWithTimeout(
-      resolveUrl('/api/customer-auth/me'),
-      {
-        credentials: 'include',
-        headers: customerHeaders(false),
-      },
-      10000
-    );
-    if (!res.ok) return null;
-    const data = await parseJsonSafe(res);
-    if (!data?.success || !data?.customer) return null;
-    return {
-      authenticated: true,
-      customer: data.customer,
-      entitlement: data.entitlement,
-      payments: Array.isArray(data.payments) ? data.payments : [],
-      quotes: Array.isArray(data.quotes) ? data.quotes : [],
-      orders: Array.isArray(data.orders) ? data.orders : [],
-    };
-  } catch {
-    return null;
-  }
-}
-
-export async function updateCustomerAccountProfile(updates: {
-  name?: string;
-  email?: string;
-  city?: string;
-  address?: string;
-}): Promise<{ success: boolean; customer?: CustomerAccount; error?: string }> {
-  const res = await fetch(resolveUrl('/api/customer-auth/profile'), {
-    method: 'PUT',
-    credentials: 'include',
-    headers: customerHeaders(true),
-    body: JSON.stringify(updates),
-  });
-  return parseJsonSafe(res);
-}
-
-export async function logoutCustomerSession(): Promise<void> {
-  try {
-    await fetch(resolveUrl('/api/customer-auth/logout'), {
-      method: 'POST',
-      credentials: 'include',
-      headers: customerHeaders(true),
-      body: JSON.stringify({}),
-    });
-  } finally {
-    setCustomerMemoryToken(null);
-  }
-}
-
 // ==========================================
-// RAZORPAY CHECKOUT & PAYMENT API
+// PHYSICAL DOOR-ORDER RAZORPAY PAYMENT API
 // ==========================================
 
 export interface PublicPaymentConfig {
@@ -338,7 +95,7 @@ export interface PublicPaymentConfig {
 export async function fetchPublicPaymentConfig(): Promise<PublicPaymentConfig> {
   const res = await fetch(resolveUrl('/api/payments/config'), {
     credentials: 'include',
-    headers: customerHeaders(false),
+    headers: publicPaymentHeaders(false),
   });
   return parseJsonSafe(res);
 }
@@ -349,6 +106,9 @@ export interface CreateOrderRequestPayload {
   quoteId?: string;
   calculationInput?: CalculationInput;
   chaukhatInput?: Record<string, any>;
+  customerName?: string;
+  customerMobile?: string;
+  customerEmail?: string;
 }
 
 export async function createPaymentOrder(payload: CreateOrderRequestPayload): Promise<{
@@ -375,7 +135,7 @@ export async function createPaymentOrder(payload: CreateOrderRequestPayload): Pr
   const res = await fetch(resolveUrl('/api/payments/create-order'), {
     method: 'POST',
     credentials: 'include',
-    headers: customerHeaders(true),
+    headers: publicPaymentHeaders(true),
     body: JSON.stringify(payload),
   });
   return parseJsonSafe(res);
@@ -395,7 +155,7 @@ export async function verifyRazorpayPaymentApi(payload: {
   const res = await fetch(resolveUrl('/api/payments/verify'), {
     method: 'POST',
     credentials: 'include',
-    headers: customerHeaders(true),
+    headers: publicPaymentHeaders(true),
     body: JSON.stringify(payload),
   });
   return parseJsonSafe(res);
@@ -410,7 +170,7 @@ export async function markRazorpayPaymentFailedOrCancelled(payload: {
   const res = await fetch(resolveUrl('/api/payments/mark-status'), {
     method: 'POST',
     credentials: 'include',
-    headers: customerHeaders(true),
+    headers: publicPaymentHeaders(true),
     body: JSON.stringify(payload),
   });
   return parseJsonSafe(res);
@@ -421,11 +181,10 @@ export async function fetchCustomerPaymentHistory(): Promise<{
   payments: PaymentTransaction[];
   quotes: Quotation[];
   orders: CustomerOrderSummary[];
-  woodScanCredits?: number;
 }> {
   const res = await fetch(resolveUrl('/api/payments/my-history'), {
     credentials: 'include',
-    headers: customerHeaders(false),
+    headers: publicPaymentHeaders(false),
   });
   return parseJsonSafe(res);
 }
@@ -457,7 +216,7 @@ export function loadRazorpayCheckoutScript(): Promise<boolean> {
 }
 
 export interface RazorpayFlowResult {
-  outcome: 'paid' | 'failed' | 'cancelled' | 'auth_required' | 'config_required' | 'error';
+  outcome: 'paid' | 'failed' | 'cancelled' | 'config_required' | 'error';
   payment?: PaymentTransaction;
   updatedCredits?: number;
   message: string;
@@ -465,8 +224,8 @@ export interface RazorpayFlowResult {
 }
 
 /**
- * End-to-end Razorpay Checkout orchestrator:
- * 1. Calls backend /api/payments/create-order (server verifies exact existing price).
+ * End-to-end physical door-order Razorpay Checkout orchestrator:
+ * 1. Calls backend /api/payments/create-order (server computes exact price).
  * 2. Loads Razorpay Checkout JS and opens Razorpay checkout sheet.
  * 3. Sends Razorpay response to backend /api/payments/verify for HMAC-SHA256 signature validation.
  * 4. Records cancelled/failed attempts honestly (never marks paid on frontend alone).
@@ -477,12 +236,6 @@ export async function startRazorpayCheckoutFlow(
   const orderRes = await createPaymentOrder(payload);
 
   if (!orderRes.success || !orderRes.order) {
-    if (orderRes.errorCode === 'CUSTOMER_AUTH_REQUIRED' || orderRes.errorCode === 'CUSTOMER_SESSION_EXPIRED') {
-      return {
-        outcome: 'auth_required',
-        message: orderRes.error || 'Please sign in with your mobile number (OTP) before paying online.',
-      };
-    }
     if (orderRes.errorCode === 'RAZORPAY_NOT_CONFIGURED') {
       return {
         outcome: 'config_required',
@@ -673,7 +426,7 @@ export async function downloadAdminPaymentsCsv(filters: {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `jai-hanuman-door-payments-${new Date().toISOString().slice(0, 10)}.csv`;
+  a.download = `windowcut-pro-door-payments-${new Date().toISOString().slice(0, 10)}.csv`;
   document.body.appendChild(a);
   a.click();
   a.remove();
@@ -701,7 +454,6 @@ export interface AdminPaymentSettingsResponse {
     };
     webhookEndpointPath: string;
   };
-  smsProvider: SmsProviderStatusResponse;
   error?: string;
 }
 

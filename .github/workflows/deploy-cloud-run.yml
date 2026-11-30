@@ -11,10 +11,6 @@ on:
         description: 'Existing Cloud Run region'
         required: true
         default: 'asia-southeast1'
-      apitxt_secret_name:
-        description: 'Google Cloud Secret Manager secret name for APITXT_API_KEY'
-        required: true
-        default: 'APITXT_API_KEY'
 
 permissions:
   contents: read
@@ -40,7 +36,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "${GCP_SA_KEY:-}" ]; then
-            echo "::error::Missing GitHub repository secret GCP_SA_KEY (JSON key for a GCP service account with Cloud Run Admin, Cloud Build Editor, Artifact Registry Writer, Service Account User, and Secret Manager Secret Accessor roles)."
+            echo "::error::Missing GitHub repository secret GCP_SA_KEY (JSON key for a GCP service account with Cloud Run Admin, Cloud Build Editor, Artifact Registry Writer, and Service Account User roles)."
             exit 1
           fi
           if ! printf '%s' "$GCP_SA_KEY" | jq -e '.type == "service_account" and .project_id and .private_key' >/dev/null 2>&1; then
@@ -63,28 +59,15 @@ jobs:
         with:
           project_id: ${{ secrets.GCP_PROJECT_ID || vars.GCP_PROJECT_ID }}
 
-      - name: Check Secret Manager Metadata (Non-Fatal for Secret Accessor)
-        shell: bash
-        env:
-          APITXT_SECRET_NAME: ${{ inputs.apitxt_secret_name }}
-        run: |
-          set -euo pipefail
-          if gcloud secrets describe "$APITXT_SECRET_NAME" --format='value(name)' >/dev/null 2>&1; then
-            echo "Verified Secret Manager secret '${APITXT_SECRET_NAME}' exists (value never printed)."
-          else
-            echo "::notice::Could not read metadata for secret '${APITXT_SECRET_NAME}' (expected if the deployer SA has least-privilege Secret Manager Secret Accessor without Secret Viewer). Cloud Run will validate secret binding during deploy."
-          fi
-
       - name: Deploy Updated Backend to Existing Cloud Run Service
         shell: bash
         env:
           SERVICE_NAME: ${{ inputs.service_name }}
           REGION: ${{ inputs.region }}
-          APITXT_SECRET_NAME: ${{ inputs.apitxt_secret_name }}
         run: |
           set -euo pipefail
-          # Uses --update-env-vars and --update-secrets (merge mode) so existing
-          # Razorpay, Bunny.net, Firebase, Gemini, and other production config are preserved.
+          # Uses --update-env-vars (merge mode) so existing Razorpay, Google Play,
+          # Bunny.net, Firebase, Gemini, and other production config are preserved.
           gcloud run deploy "$SERVICE_NAME" \
             --source . \
             --region "$REGION" \
@@ -92,10 +75,9 @@ jobs:
             --port 3000 \
             --allow-unauthenticated \
             --quiet \
-            --update-env-vars "NODE_ENV=production" \
-            --update-secrets "APITXT_API_KEY=${APITXT_SECRET_NAME}:latest"
+            --update-env-vars "NODE_ENV=production"
 
-      - name: Verify Live Cloud Run Health & OTP Endpoints
+      - name: Verify Live Cloud Run Health & Premium Endpoints
         shell: bash
         env:
           SERVICE_NAME: ${{ inputs.service_name }}
@@ -113,22 +95,28 @@ jobs:
             echo "::error::Expected HTTP 200 from /api/health, got HTTP $HEALTH_CODE"
             exit 1
           fi
-          jq '{status, service, version, environment, otpAuthEnabled, otpProvider, otpProviderConfigured}' /tmp/health.json
-          grep -q '"otpAuthEnabled":true' /tmp/health.json || {
-            echo "::error::/api/health did not report otpAuthEnabled=true"
+          jq '{status, service, version, environment, otpAuthEnabled, premiumBillingEnabled}' /tmp/health.json
+          grep -q '"otpAuthEnabled":false' /tmp/health.json || {
+            echo "::error::/api/health did not report otpAuthEnabled=false"
+            exit 1
+          }
+          grep -q '"premiumBillingEnabled":true' /tmp/health.json || {
+            echo "::error::/api/health did not report premiumBillingEnabled=true"
             exit 1
           }
 
-          echo "Checking /api/customer-auth/provider-status..."
-          STATUS_CODE="$(curl -sS -o /tmp/provider_status.json -w '%{http_code}' "$SERVICE_URL/api/customer-auth/provider-status")"
-          cat /tmp/provider_status.json
-          echo ""
-          if [ "$STATUS_CODE" != "200" ]; then
-            echo "::error::Expected HTTP 200 from /api/customer-auth/provider-status, got HTTP $STATUS_CODE"
+          echo "Checking /api/premium/plans..."
+          PLANS_CODE="$(curl -sS -o /tmp/plans.json -w '%{http_code}' "$SERVICE_URL/api/premium/plans")"
+          if [ "$PLANS_CODE" != "200" ]; then
+            echo "::error::Expected HTTP 200 from /api/premium/plans, got HTTP $PLANS_CODE"
             exit 1
           fi
-          grep -q '"configured":true' /tmp/provider_status.json || {
-            echo "::error::APITXT_API_KEY is not active on Cloud Run (configured != true). Check Secret Manager secret and Cloud Run service account Secret Manager Secret Accessor IAM role."
+          jq '{success, planCount: (.plans | length), billingCompliance}' /tmp/plans.json
+
+          echo "Checking /api/monetization/config..."
+          MON_CODE="$(curl -sS -o /tmp/mon.json -w '%{http_code}' "$SERVICE_URL/api/monetization/config")"
+          if [ "$MON_CODE" != "200" ]; then
+            echo "::error::Expected HTTP 200 from /api/monetization/config, got HTTP $MON_CODE"
             exit 1
-          }
-          echo "Production Cloud Run revision, /api/health, and /api/customer-auth/provider-status verified!"
+          fi
+          echo "Production Cloud Run revision, /api/health, /api/premium/plans, and /api/monetization/config verified!"

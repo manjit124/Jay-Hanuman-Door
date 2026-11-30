@@ -1,7 +1,7 @@
 import {
   getAdminToken,
   getApiBaseUrl,
-  getCustomerMemoryToken,
+  getWorkspaceDeviceId,
 } from './api.ts';
 import {
   WINDOW_SYSTEM_CATEGORIES,
@@ -32,16 +32,15 @@ function adminHeaders(includeJson = true): Record<string, string> {
   return headers;
 }
 
-function customerHeaders(includeJson = true): Record<string, string> {
-  const token = getCustomerMemoryToken();
+function workspaceHeaders(includeJson = true): Record<string, string> {
+  const deviceId = getWorkspaceDeviceId();
   const headers: Record<string, string> = {
     'X-Requested-With': 'XMLHttpRequest',
     Accept: 'application/json',
   };
   if (includeJson) headers['Content-Type'] = 'application/json';
-  if (token) {
-    headers.Authorization = `Bearer ${token}`;
-    headers['X-Customer-Token'] = token;
+  if (deviceId) {
+    headers['X-Device-Id'] = deviceId;
   }
   return headers;
 }
@@ -84,7 +83,7 @@ export async function fetchSavedWindowSystemCalcs(): Promise<SavedWindowSystemCa
   const res = await fetch(resolveUrl('/api/window-systems/saved'), {
     method: 'GET',
     credentials: 'include',
-    headers: customerHeaders(false),
+    headers: workspaceHeaders(false),
   });
   const data = await parseJsonSafe(res);
   if (!res.ok || !data?.success) {
@@ -101,7 +100,7 @@ export async function saveWindowSystemCalculation(payload: {
   const res = await fetch(resolveUrl('/api/window-systems/saved'), {
     method: 'POST',
     credentials: 'include',
-    headers: customerHeaders(true),
+    headers: workspaceHeaders(true),
     body: JSON.stringify(payload),
   });
   const data = await parseJsonSafe(res);
@@ -115,7 +114,7 @@ export async function deleteSavedWindowSystemCalc(id: string): Promise<void> {
   const res = await fetch(resolveUrl(`/api/window-systems/saved/${encodeURIComponent(id)}`), {
     method: 'DELETE',
     credentials: 'include',
-    headers: customerHeaders(false),
+    headers: workspaceHeaders(false),
   });
   const data = await parseJsonSafe(res);
   if (!res.ok || !data?.success) {

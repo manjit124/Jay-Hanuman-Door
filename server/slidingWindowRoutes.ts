@@ -2,7 +2,6 @@ import crypto from 'crypto';
 import type express from 'express';
 import multer from 'multer';
 import { getDb, saveDb } from './db.ts';
-import { requireCustomerAuth } from './paymentAuthRoutes.ts';
 import type {
   FabricationProfile,
   FabricationRuleKey,
@@ -953,10 +952,10 @@ export function registerSlidingWindowRoutes(
   });
 
   // --------------------------------------------------------------------------
-  // SERVER-SIDE CALCULATION ENDPOINT (Protected: Verified Customer Auth Required)
+  // SERVER-SIDE CALCULATION ENDPOINT (Open for Free & Premium Users — No Login)
   // --------------------------------------------------------------------------
 
-  app.post('/api/sliding-window/calculate', requireCustomerAuth, requireIdentity, (req, res) => {
+  app.post('/api/sliding-window/calculate', requireIdentity, (req, res) => {
     const identity: SlidingWindowIdentity = (req as any).slidingIdentity;
     const { profiles } = ensureOwnerProfilesAndSettings(identity.ownerId);
     const windowsInput: SlidingWindowInput[] = Array.isArray(req.body?.windows)
@@ -992,7 +991,7 @@ export function registerSlidingWindowRoutes(
     });
   });
 
-  app.post('/api/sliding-window/scan-notebook', requireCustomerAuth, requireIdentity, (req, res) => {
+  app.post('/api/sliding-window/scan-notebook', requireIdentity, (req, res) => {
     const handleScan = async (
       imageBuffer: Buffer,
       mimeType: string,
@@ -1210,7 +1209,7 @@ export function registerSlidingWindowRoutes(
     return res.json({ success: true, projects });
   });
 
-  app.post('/api/sliding-window/projects', requireCustomerAuth, requireIdentity, (req, res) => {
+  app.post('/api/sliding-window/projects', requireIdentity, (req, res) => {
     try {
       const identity: SlidingWindowIdentity = (req as any).slidingIdentity;
       const { profiles } = ensureOwnerProfilesAndSettings(identity.ownerId);

@@ -43,11 +43,12 @@ import {
   IndiaDeliveryState,
   DeliveryStory,
   ChaukhatCalculationResult,
-  CustomerAccount,
+  BillingComplianceSettings,
   PaymentTransaction,
   Quotation,
   PremiumEntitlementSummary,
   PremiumPlanDefinition,
+  RazorpayPremiumPublicStatus,
   WindowSystemCategoryId,
   WindowSystemDefinition,
 } from './types.ts';
@@ -106,21 +107,17 @@ import { initSpaAnalytics } from './lib/analytics.ts';
 import { adMobService } from './lib/admob/admobService.ts';
 import { AdMobBannerSlot } from './components/admob/AdMobBannerSlot.tsx';
 import { FEATURE_FLAGS, isCustomerViewDisabled } from './config/featureFlags.ts';
-import { CustomerOtpLoginModal } from './components/CustomerOtpLoginModal.tsx';
-import { LoginRequiredPopup } from './components/LoginRequiredPopup.tsx';
-import { AppErrorBoundary } from './components/AppErrorBoundary.tsx';
 import { PaymentReceiptModal } from './components/PaymentReceiptModal.tsx';
 import {
-  fetchCurrentCustomerSession,
-  logoutCustomerSession,
   startRazorpayCheckoutFlow,
   type CreateOrderRequestPayload,
   type CustomerOrderSummary,
-  type CustomerSessionPayload,
 } from './lib/customerPaymentApi.ts';
 import { syncServerCredits, type CreditPack } from './lib/creditManager.ts';
 import { PremiumSubscriptionView } from './components/PremiumSubscriptionView.tsx';
 import {
+  DEFAULT_BILLING_COMPLIANCE,
+  DEFAULT_RAZORPAY_PREMIUM_STATUS,
   FREE_ENTITLEMENT,
   PREMIUM_PLANS,
   fetchMonetizationConfig,
@@ -163,7 +160,12 @@ export const App: React.FC = () => {
     useState<WindowSelectionLaunchConfig | null>(null);
   const [premiumEntitlement, setPremiumEntitlement] = useState<PremiumEntitlementSummary>(FREE_ENTITLEMENT);
   const [premiumPlans, setPremiumPlans] = useState<PremiumPlanDefinition[]>(PREMIUM_PLANS);
-  const [otpLoginCustomReason, setOtpLoginCustomReason] = useState<string | null>(null);
+  const [billingCompliance, setBillingCompliance] = useState<BillingComplianceSettings>(
+    DEFAULT_BILLING_COMPLIANCE
+  );
+  const [razorpayPremium, setRazorpayPremium] = useState<RazorpayPremiumPublicStatus>(
+    DEFAULT_RAZORPAY_PREMIUM_STATUS
+  );
   const [slidingWindowTab, setSlidingWindowTab] = useState<SlidingWindowWorkspaceTab>('single');
   const [scannerLaunchToken, setScannerLaunchToken] = useState<number>(0);
   const [visualizerDoor, setVisualizerDoor] = useState<Door | null>(null);
@@ -253,15 +255,10 @@ export const App: React.FC = () => {
   const [favoriteDoorIds, setFavoriteDoorIds] = useState<string[]>(getGuestFavorites);
   const [loadedCalcRecord, setLoadedCalcRecord] = useState<UserCalculationRecord | null>(null);
 
-  // Mobile OTP Customer Session & Razorpay Payment States
-  const [currentCustomer, setCurrentCustomer] = useState<CustomerAccount | null>(null);
-  const [customerPayments, setCustomerPayments] = useState<PaymentTransaction[]>([]);
-  const [customerQuotes, setCustomerQuotes] = useState<Quotation[]>([]);
-  const [customerOrders, setCustomerOrders] = useState<CustomerOrderSummary[]>([]);
-  const [showOtpLoginModal, setShowOtpLoginModal] = useState(false);
-  const [showLoginRequiredPopup, setShowLoginRequiredPopup] = useState(false);
-  const pendingCalculationActionRef = useRef<(() => void | Promise<void>) | null>(null);
-  const [pendingPaymentPayload, setPendingPaymentPayload] = useState<CreateOrderRequestPayload | null>(null);
+  // Razorpay Physical Order Payment States (separate from digital Premium subscriptions)
+  const [customerPayments] = useState<PaymentTransaction[]>([]);
+  const [customerQuotes] = useState<Quotation[]>([]);
+  const [customerOrders] = useState<CustomerOrderSummary[]>([]);
   const [isProcessingPayment, setIsProcessingPayment] = useState(false);
   const [payingCreditPackId, setPayingCreditPackId] = useState<string | null>(null);
   const [activePaymentReceipt, setActivePaymentReceipt] = useState<{
@@ -380,7 +377,7 @@ export const App: React.FC = () => {
         }
       } else if (path === '/login' || path === '/signin' || path === '/auth') {
         setActiveView('home');
-        setShowOtpLoginModal(true);
+        window.history.replaceState({}, '', '/');
       } else if (path === '/') {
         setActiveView('home');
       } else if (
@@ -576,32 +573,6 @@ export const App: React.FC = () => {
     adMobService.setPremiumEntitlement(next);
   };
 
-  const applyCustomerSession = (session: CustomerSessionPayload | null) => {
-    if (!session || !session.authenticated || !session.customer) {
-      setCurrentCustomer(null);
-      setCustomerPayments([]);
-      setCustomerQuotes([]);
-      setCustomerOrders([]);
-      // Logout or guest session ALWAYS resets immediately to Free Plan with ads enabled
-      applyPremiumEntitlement(FREE_ENTITLEMENT);
-      return;
-    }
-    setCurrentCustomer(session.customer);
-    setCustomerPayments(session.payments || []);
-    setCustomerQuotes(session.quotes || []);
-    setCustomerOrders(session.orders || []);
-    if (typeof session.customer.woodScanCredits === 'number') {
-      syncServerCredits(session.customer.woodScanCredits);
-    }
-    // Login NEVER activates Premium; apply only backend-verified entitlement (defaults to Free)
-    applyPremiumEntitlement(session.entitlement || FREE_ENTITLEMENT);
-  };
-
-  const refreshCustomerSession = async () => {
-    const session = await fetchCurrentCustomerSession();
-    applyCustomerSession(session);
-  };
-
   const refreshMonetizationState = async () => {
     const config = await fetchMonetizationConfig();
     if (!config) {
@@ -619,20 +590,20 @@ export const App: React.FC = () => {
     if (Array.isArray(config.plans) && config.plans.length > 0) {
       setPremiumPlans(config.plans);
     }
+    if (config.billingCompliance) {
+      setBillingCompliance(config.billingCompliance);
+    }
+    if (config.razorpayPremium) {
+      setRazorpayPremium(config.razorpayPremium);
+    }
     applyPremiumEntitlement(config.entitlement || FREE_ENTITLEMENT);
   };
 
   useEffect(() => {
     loadAppData();
     setFavoriteDoorIds(getGuestFavorites());
-    refreshCustomerSession();
     refreshMonetizationState();
   }, []);
-
-  // Re-verify server-authoritative Ad-Free entitlement whenever customer logs in or logs out
-  useEffect(() => {
-    refreshMonetizationState();
-  }, [currentCustomer?.id]);
 
   // Listen for "Remove Ads" click from any AdMobBannerSlot across the app
   useEffect(() => {
@@ -797,25 +768,9 @@ export const App: React.FC = () => {
         ? 'favorites'
         : tab === 'history'
         ? 'history'
-        : currentCustomer
-        ? 'account'
-        : 'history';
+        : 'account';
     setProfileActiveTab(cleanTab);
     setShowProfileModal(true);
-  };
-
-  const handleRequireCalculationLogin = (resumeAction: () => void | Promise<void>) => {
-    pendingCalculationActionRef.current = resumeAction;
-    setShowLoginRequiredPopup(true);
-  };
-
-  const handleCustomerLogout = async () => {
-    await logoutCustomerSession();
-    applyCustomerSession(null);
-    setActiveDoorCalculation(null);
-    setCombinedChaukhat(null);
-    setQuotationCalcResult(null);
-    pendingCalculationActionRef.current = null;
   };
 
   const executeOnlinePayment = async (
@@ -827,11 +782,6 @@ export const App: React.FC = () => {
     if (packIdForUi) setPayingCreditPackId(packIdForUi);
     try {
       const outcome = await startRazorpayCheckoutFlow(payload);
-      if (outcome.outcome === 'auth_required') {
-        setPendingPaymentPayload(payload);
-        setShowOtpLoginModal(true);
-        return;
-      }
       if (outcome.outcome === 'config_required') {
         setPaymentNotice({
           type: 'config',
@@ -858,8 +808,6 @@ export const App: React.FC = () => {
           statusMessage: outcome.message,
         });
       }
-
-      await refreshCustomerSession();
     } finally {
       setIsProcessingPayment(false);
       setPayingCreditPackId(null);
@@ -870,11 +818,6 @@ export const App: React.FC = () => {
     payload: CreateOrderRequestPayload,
     packIdForUi?: string | null
   ) => {
-    if (!currentCustomer) {
-      setPendingPaymentPayload(payload);
-      setShowOtpLoginModal(true);
-      return;
-    }
     await executeOnlinePayment(payload, packIdForUi);
   };
 
@@ -1073,11 +1016,6 @@ export const App: React.FC = () => {
         onOpenFavorites={() => handleOpenProfileModal('favorites')}
         onOpenProfile={handleOpenProfileModal}
         favoritesCount={favoriteDoorIds.length}
-        currentCustomer={currentCustomer}
-        onOpenCustomerAuth={() => {
-          setOtpLoginCustomReason(null);
-          setShowOtpLoginModal(true);
-        }}
         isPremium={premiumEntitlement.isPremium}
       />
 
@@ -1848,8 +1786,6 @@ export const App: React.FC = () => {
                 window.scrollTo({ top: 0, behavior: 'smooth' });
               }}
               activeChaukhatCalculation={combinedChaukhat}
-              currentCustomer={currentCustomer}
-              onRequireCalculationLogin={handleRequireCalculationLogin}
             />
           ) : (
             <ChaukhatCalculator
@@ -1861,10 +1797,8 @@ export const App: React.FC = () => {
                 window.scrollTo({ top: 0, behavior: 'smooth' });
               }}
               onUpdateCombinedChaukhat={(result) => setCombinedChaukhat(result)}
-              currentCustomer={currentCustomer}
               onPayOnlineChaukhat={handlePayOnlineChaukhat}
               isPayingOnline={isProcessingPayment}
-              onRequireCalculationLogin={handleRequireCalculationLogin}
             />
           )
         )}
@@ -1895,7 +1829,6 @@ export const App: React.FC = () => {
             initialTrackCount={selectedWindowLaunch.trackCount}
             initialShutterCount={selectedWindowLaunch.shutterCount}
             initialMosquitoNet={selectedWindowLaunch.includeMosquitoNet}
-            customerUser={currentCustomer}
             settings={settings}
             isAdminLoggedIn={isAdminLoggedIn}
             onBack={() => {
@@ -1916,13 +1849,6 @@ export const App: React.FC = () => {
             onOpenAdminFormulaManager={() => {
               setAdminInitialTab('window-systems');
               setShowAdminPanel(true);
-            }}
-            onRequireCalculationLogin={(_reason, onSuccess) => {
-              if (currentCustomer) return true;
-              handleRequireCalculationLogin(() => {
-                if (onSuccess) onSuccess();
-              });
-              return false;
             }}
           />
         )}
@@ -1951,8 +1877,6 @@ export const App: React.FC = () => {
                 setCalculatorOption('chaukhat');
                 navigateToView('calculator');
               }}
-              currentCustomer={currentCustomer}
-              onRequireCalculationLogin={handleRequireCalculationLogin}
             />
           </React.Suspense>
         )}
@@ -2051,8 +1975,6 @@ export const App: React.FC = () => {
               onNavigateToContact={() => navigateToView('contact')}
               onPayOnlineCreditPack={handlePayOnlineCreditPack}
               payingPackId={payingCreditPackId}
-              currentCustomer={currentCustomer}
-              onRequireCalculationLogin={handleRequireCalculationLogin}
             />
           </React.Suspense>
         )}
@@ -2085,14 +2007,11 @@ export const App: React.FC = () => {
         {/* VIEW 11: WINDOWCUT PRO PREMIUM (AD-FREE SUBSCRIPTION) */}
         {activeView === 'premium' && (
           <PremiumSubscriptionView
-            currentCustomer={currentCustomer}
             entitlement={premiumEntitlement}
             plans={premiumPlans}
+            billingCompliance={billingCompliance}
+            razorpayPremium={razorpayPremium}
             onEntitlementUpdated={applyPremiumEntitlement}
-            onRequireLogin={(reason) => {
-              setOtpLoginCustomReason(reason || null);
-              setShowOtpLoginModal(true);
-            }}
             onBack={() => navigateToView('home')}
           />
         )}
@@ -2346,7 +2265,6 @@ export const App: React.FC = () => {
           door={quotationDoor}
           settings={settings}
           onClose={() => setQuotationCalcResult(null)}
-          currentCustomer={currentCustomer}
           materials={materials}
           finishes={finishes}
           frames={frames}
@@ -2372,7 +2290,7 @@ export const App: React.FC = () => {
         </React.Suspense>
       )}
 
-      {/* MODAL 5: Customer Account, Payment History, Orders & Saved Estimates */}
+      {/* MODAL 5: Workspace, Premium Status, Payment History & Saved Estimates */}
       {showProfileModal && (
         <UserProfileModal
           isOpen={showProfileModal}
@@ -2380,7 +2298,6 @@ export const App: React.FC = () => {
           settings={settings}
           doors={doors}
           initialTab={profileActiveTab}
-          currentCustomer={currentCustomer}
           entitlement={premiumEntitlement}
           onOpenPremium={() => {
             setShowProfileModal(false);
@@ -2389,12 +2306,6 @@ export const App: React.FC = () => {
           customerPayments={customerPayments}
           customerQuotes={customerQuotes}
           customerOrders={customerOrders}
-          onOpenOtpLogin={() => {
-            setShowProfileModal(false);
-            setShowOtpLoginModal(true);
-          }}
-          onCustomerUpdated={(updated) => setCurrentCustomer(updated)}
-          onCustomerLogout={handleCustomerLogout}
           onSelectDoor={door => {
             setShowProfileModal(false);
             handleOpenDoorDetail(door);
@@ -2406,84 +2317,6 @@ export const App: React.FC = () => {
           onLoadCalculation={handleLoadCalculation}
         />
       )}
-
-      {/* MODAL 5B: Mandatory Login Required Popup for Guest Calculation Attempts */}
-      <LoginRequiredPopup
-        isOpen={showLoginRequiredPopup}
-        onClose={() => {
-          setShowLoginRequiredPopup(false);
-          pendingCalculationActionRef.current = null;
-        }}
-        onLoginClick={() => {
-          setShowLoginRequiredPopup(false);
-          setOtpLoginCustomReason(
-            'Please login with your mobile number to view your calculation results.'
-          );
-          setShowOtpLoginModal(true);
-        }}
-      />
-
-      {/* MODAL 6: Customer Mobile Number OTP Login (Protected by Error Boundary) */}
-      <AppErrorBoundary
-        sectionName="Login Screen"
-        compactModal
-        onReset={() => {
-          setShowOtpLoginModal(false);
-          setPendingPaymentPayload(null);
-          setOtpLoginCustomReason(null);
-          pendingCalculationActionRef.current = null;
-        }}
-      >
-        <CustomerOtpLoginModal
-          isOpen={showOtpLoginModal}
-          onClose={() => {
-            setShowOtpLoginModal(false);
-            setPendingPaymentPayload(null);
-            setOtpLoginCustomReason(null);
-            pendingCalculationActionRef.current = null;
-          }}
-          onAuthenticated={async (session) => {
-            applyCustomerSession(session);
-            setShowOtpLoginModal(false);
-            setOtpLoginCustomReason(null);
-            try {
-              await refreshMonetizationState();
-            } catch (err) {
-              console.warn('Monetization refresh after login skipped:', err);
-            }
-            if (pendingPaymentPayload) {
-              const payloadToResume = pendingPaymentPayload;
-              setPendingPaymentPayload(null);
-              try {
-                await executeOnlinePayment(
-                  payloadToResume,
-                  payloadToResume.itemType === 'credit_pack' ? payloadToResume.packId : null
-                );
-              } catch (err) {
-                console.warn('Payment resume after login failed:', err);
-              }
-            }
-            if (pendingCalculationActionRef.current) {
-              const resumeCalc = pendingCalculationActionRef.current;
-              pendingCalculationActionRef.current = null;
-              window.setTimeout(() => {
-                try {
-                  void resumeCalc();
-                } catch (err) {
-                  console.warn('Calculation resume after login failed:', err);
-                }
-              }, 80);
-            }
-          }}
-          title={pendingPaymentPayload ? 'Sign In to Complete Payment' : 'Customer Mobile Login'}
-          subtitle={
-            otpLoginCustomReason ||
-            (pendingPaymentPayload
-              ? 'Verify your 10-digit Indian mobile number via OTP so your payment receipt and order history are linked to your account.'
-              : 'Sign in securely with a 6-digit SMS OTP to save your profile, pay online, and access payment receipts.')
-          }
-        />
-      </AppErrorBoundary>
 
       {/* MODAL 7: Verified Payment Outcome & Downloadable PDF Receipt */}
       <PaymentReceiptModal

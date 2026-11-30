@@ -94,8 +94,8 @@ import {
 import { analyzeDoorWood, type ImageInputPart } from './server/aiWoodDetector.ts';
 import { registerSlidingWindowRoutes } from './server/slidingWindowRoutes.ts';
 import { registerWindowSystemRoutes } from './server/windowSystemRoutes.ts';
-import { registerPaymentAndOtpRoutes, requireCustomerAuth } from './server/paymentAuthRoutes.ts';
-import { getSmsProviderStatus } from './server/otpService.ts';
+import { registerPaymentRoutes } from './server/paymentAuthRoutes.ts';
+import { getRazorpayPremiumPublicStatus } from './server/premiumSubscriptionService.ts';
 import { registerMonetizationRoutes } from './server/monetizationRoutes.ts';
 import { WOOD_SPECIES_PROFILES } from './server/woodAnatomyGuide.ts';
 import { runWoodBenchmarkEvaluation } from './server/woodBenchmark.ts';
@@ -202,7 +202,7 @@ app.use((req, res, next) => {
   );
   res.setHeader(
     'Access-Control-Allow-Headers',
-    'Origin, X-Requested-With, Content-Type, Accept, Authorization, Cache-Control, x-admin-token, X-Admin-Token, x-fabricator-token, X-Fabricator-Token, x-customer-token, X-Customer-Token, x-razorpay-signature, X-Razorpay-Signature, x-razorpay-event-id'
+    'Origin, X-Requested-With, Content-Type, Accept, Authorization, Cache-Control, x-admin-token, X-Admin-Token, x-fabricator-token, X-Fabricator-Token, x-premium-token, X-Premium-Token, x-razorpay-signature, X-Razorpay-Signature, x-razorpay-event-id'
   );
   res.setHeader('Access-Control-Max-Age', '86400');
   res.setHeader('Permissions-Policy', 'camera=*, microphone=*');
@@ -259,7 +259,7 @@ app.get(
       !envAppUrl.includes('768916382182');
     const prodUrl = isSafeProdUrl ? envAppUrl : VERIFIED_PRODUCTION_API_URL;
     const registeredRoutes = getRegisteredRoutes(app);
-    const otpStatus = getSmsProviderStatus();
+    const razorpayStatus = getRazorpayPremiumPublicStatus();
     return res.status(200).json({
       status: 'ok',
       alive: true,
@@ -269,16 +269,18 @@ app.get(
       timestamp: new Date().toISOString(),
       environment: process.env.NODE_ENV || 'production',
       productionApiUrl: prodUrl,
-      otpAuthEnabled: true,
-      otpProvider: otpStatus.provider,
-      otpProviderConfigured: otpStatus.configured,
-      otpAuthRoutes: [
-        '/api/customer-auth/provider-status',
-        '/api/customer-auth/send-otp',
-        '/api/customer-auth/verify-otp',
-        '/api/customer-auth/me',
-        '/api/customer-auth/profile',
-        '/api/customer-auth/logout',
+      otpAuthEnabled: false,
+      premiumBillingEnabled: true,
+      razorpayConfigured: razorpayStatus.configured,
+      razorpayMode: razorpayStatus.mode,
+      premiumRoutes: [
+        '/api/monetization/config',
+        '/api/premium/plans',
+        '/api/premium/status',
+        '/api/premium/razorpay/create-order',
+        '/api/premium/razorpay/verify',
+        '/api/premium/razorpay/webhook',
+        '/api/premium/restore',
       ],
       driveImportRoutes: [
         '/api/admin/drive-image/import',
@@ -2006,9 +2008,8 @@ const multipartOrJson = (req: express.Request, res: express.Response, next: expr
   }
 };
 
-// Mount Wood Detection on /api/wood-analysis, /api/ai/detect-wood, /api/wood-detector, and aliases
-// Enforce authenticated customer session on the server before invoking AI Wood Detector
-app.post(['/api/wood-analysis', '/api/ai/detect-wood', '/api/ai/detect-wood-species', '/api/detect-wood', '/api/wood-detector', '/api/gemini/wood-detector', '/api/ai/wood-detector'], requireCustomerAuth, multipartOrJson, woodAnalysisHandler);
+// Mount Wood Detection on /api/wood-analysis, /api/ai/detect-wood, /api/wood-detector, and aliases (No OTP login required)
+app.post(['/api/wood-analysis', '/api/ai/detect-wood', '/api/ai/detect-wood-species', '/api/detect-wood', '/api/wood-detector', '/api/gemini/wood-detector', '/api/ai/wood-detector'], multipartOrJson, woodAnalysisHandler);
 
 // Health check endpoints for wood detector
 app.get(['/api/wood-analysis', '/api/ai/detect-wood', '/api/ai/detect-wood-species', '/api/detect-wood', '/api/wood-detector', '/api/gemini/wood-detector', '/api/ai/wood-detector'], (_req, res) => {
@@ -2528,8 +2529,8 @@ export function performCalculation(input: CalculationInput): CalculationResult {
   };
 }
 
-// Price calculation endpoint (protected: requires verified customer OTP session)
-app.post('/api/calculate', requireCustomerAuth, (req, res) => {
+// Price calculation endpoint (open for Free & Premium users — no login required)
+app.post('/api/calculate', (req, res) => {
   try {
     const input: CalculationInput = req.body;
     const result = performCalculation(input);
@@ -2698,8 +2699,8 @@ function performChaukhatCalculation(input: Record<string, any>): ChaukhatCalcula
     return result;
 }
 
-// Chaukhat Price Calculation endpoint (protected: requires verified customer OTP session)
-app.post('/api/chaukhat/calculate', requireCustomerAuth, (req, res) => {
+// Chaukhat Price Calculation endpoint (open for Free & Premium users — no login required)
+app.post('/api/chaukhat/calculate', (req, res) => {
   try {
     const result = performChaukhatCalculation(req.body || {});
     res.json(result);
@@ -5433,7 +5434,7 @@ app.get(['/app-ads.txt', '/app-ads.txt/'], handleAppAdsTxtRequest);
 // synchronously at top level alongside all other /api/* routes (well before Vite/SPA fallback)
 registerSlidingWindowRoutes(app, isValidAdminToken);
 registerWindowSystemRoutes(app, { verifyAdminToken });
-registerPaymentAndOtpRoutes(app, {
+registerPaymentRoutes(app, {
   verifyAdminToken,
   isValidAdminToken,
   calculators: {

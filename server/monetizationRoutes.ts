@@ -1,315 +1,491 @@
 import type express from 'express';
 import {
-  CUSTOMER_COOKIE_NAME,
-  resolveCustomerFromToken,
-} from './otpService.ts';
-import {
-  evaluateCustomerEntitlement,
-  getAdminMonetizationDashboard,
-  getPublicMonetizationConfig,
+  getGooglePlayBillingServerStatus,
+  getServerAdMobSettings,
   processGooglePlayRtdnNotification,
   restoreCustomerGooglePlayPurchases,
   updateServerAdMobSettings,
   verifyAndPersistGooglePlayPurchase,
 } from './googlePlayBillingService.ts';
-import { getDb } from './db.ts';
-import type { CustomerAccount } from '../src/types.ts';
+import {
+  adminGrantPremiumAccess,
+  adminRevokePremiumAccess,
+  createRazorpayPremiumOrder,
+  extractPremiumSessionToken,
+  getAdminPremiumOverview,
+  getBillingComplianceSettings,
+  getPremiumPlans,
+  getRazorpayPremiumPublicStatus,
+  issuePremiumSession,
+  processRazorpayPremiumWebhook,
+  recordExternalTransactionToken,
+  resolvePremiumEntitlementForRequest,
+  restoreRazorpayPremiumEntitlement,
+  setPremiumSessionCookie,
+  updateAdminBillingCompliance,
+  updateAdminPremiumPlans,
+  verifyRazorpayPremiumPayment,
+} from './premiumSubscriptionService.ts';
+import type { CustomerAccount, PremiumPlanId } from '../src/types.ts';
 
-function parseCookies(cookieHeader?: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  if (!cookieHeader) return out;
-  for (const part of cookieHeader.split(';')) {
-    const idx = part.indexOf('=');
-    if (idx === -1) continue;
-    const key = part.slice(0, idx).trim();
-    const val = part.slice(idx + 1).trim();
-    if (key) out[key] = decodeURIComponent(val);
-  }
-  return out;
+function getClientIp(req: express.Request): string {
+  return (
+    String(req.headers['x-forwarded-for'] || '')
+      .split(',')[0]
+      .trim() ||
+    req.ip ||
+    req.socket?.remoteAddress ||
+    'unknown'
+  );
 }
 
-function extractCustomerToken(req: express.Request): { token: string | null; viaCookie: boolean } {
-  const authHeader = req.headers.authorization;
-  if (authHeader && authHeader.startsWith('Bearer ')) {
-    const token = authHeader.slice(7).trim();
-    if (token.startsWith('jhd_cust_')) return { token, viaCookie: false };
-  }
-  const headerToken = req.headers['x-customer-token'];
-  if (typeof headerToken === 'string' && headerToken.startsWith('jhd_cust_')) {
-    return { token: headerToken.trim(), viaCookie: false };
-  }
-  const cookies = parseCookies(req.headers.cookie);
-  if (cookies[CUSTOMER_COOKIE_NAME]) {
-    return { token: cookies[CUSTOMER_COOKIE_NAME], viaCookie: true };
-  }
-  return { token: null, viaCookie: false };
+function buildSyntheticPlayCustomer(entitlementId: string, customerEmail?: string): CustomerAccount {
+  const nowIso = new Date().toISOString();
+  return {
+    id: entitlementId,
+    mobile: '',
+    countryCode: '+91',
+    name: customerEmail ? customerEmail.split('@')[0] : 'Android Play Subscriber',
+    email: customerEmail || undefined,
+    woodScanCredits: 0,
+    subscriptionPlan: 'free',
+    subscriptionStatus: 'none',
+    subscriptionExpiryDate: null,
+    verifiedAt: nowIso,
+    lastLoginAt: nowIso,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
 }
 
-function isSafeCookieMutation(req: express.Request): boolean {
-  if (String(req.headers['x-requested-with'] || '').toLowerCase() === 'xmlhttprequest') {
-    return true;
-  }
-  const origin = String(req.headers.origin || '').trim();
-  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').trim();
-  if (origin && host) {
-    try {
-      const originHost = new URL(origin).host;
-      if (originHost === host) return true;
-    } catch {
-      return false;
-    }
-  }
-  return false;
-}
-
-function resolveOptionalCustomer(req: express.Request): CustomerAccount | null {
-  const { token } = extractCustomerToken(req);
-  if (!token) return null;
-  const resolved = resolveCustomerFromToken(token);
-  return resolved?.customer || null;
-}
-
-function requireCustomerSession(
-  req: express.Request,
-  res: express.Response,
-  next: express.NextFunction
-) {
-  const { token, viaCookie } = extractCustomerToken(req);
-  if (!token) {
-    return res.status(401).json({
-      success: false,
-      errorCode: 'CUSTOMER_AUTH_REQUIRED',
-      error: 'Please sign in with your mobile number (OTP) before subscribing or restoring purchases.',
-    });
-  }
-
-  const isMutation = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method.toUpperCase());
-  if (viaCookie && isMutation && !isSafeCookieMutation(req)) {
-    return res.status(403).json({
-      success: false,
-      errorCode: 'CSRF_CHECK_FAILED',
-      error: 'Invalid request origin for authenticated subscription action.',
-    });
-  }
-
-  const resolved = resolveCustomerFromToken(token);
-  if (!resolved) {
-    return res.status(401).json({
-      success: false,
-      errorCode: 'CUSTOMER_SESSION_EXPIRED',
-      error: 'Your session has expired. Please sign in again with OTP.',
-    });
-  }
-
-  (req as any).customerAccount = resolved.customer;
-  next();
-}
-
+/**
+ * Registers all server-authoritative AdMob, Google Play Billing, and Razorpay Premium routes.
+ * No SMS OTP login is required anywhere in the Free or Premium experience.
+ */
 export function registerMonetizationRoutes(
   app: express.Express,
   deps: {
     verifyAdminToken: express.RequestHandler;
   }
 ): void {
-  // ========================================================================
-  // 1. PUBLIC + CUSTOMER MONETIZATION CONFIG & ENTITLEMENT ROUTES
-  // ========================================================================
+  // ============================================================================
+  // 1. PUBLIC MONETIZATION CONFIG & AUTHORITATIVE ENTITLEMENT STATUS (NO OTP)
+  // ============================================================================
 
   app.get('/api/monetization/config', (req, res) => {
-    try {
-      const customer = resolveOptionalCustomer(req);
-      const config = getPublicMonetizationConfig(customer?.id || null);
-      return res.status(200).json({
-        success: true,
-        ...config,
-      });
-    } catch {
-      return res.status(500).json({
-        success: false,
-        error: 'Could not load monetization configuration.',
-      });
-    }
+    const adSettings = getServerAdMobSettings();
+    const billingStatus = getGooglePlayBillingServerStatus();
+    const { entitlement } = resolvePremiumEntitlementForRequest(req);
+
+    return res.json({
+      success: true,
+      adSettings,
+      entitlement,
+      plans: getPremiumPlans(false),
+      billingCompliance: getBillingComplianceSettings(),
+      razorpayPremium: getRazorpayPremiumPublicStatus(),
+      googlePlayPackageName: billingStatus.packageName,
+      googlePlayVerificationConfigured: billingStatus.configured,
+    });
   });
 
-  app.get('/api/subscriptions/status', (req, res) => {
+  app.get('/api/premium/plans', (_req, res) => {
+    return res.json({
+      success: true,
+      plans: getPremiumPlans(false),
+      billingCompliance: getBillingComplianceSettings(),
+      razorpayPremium: getRazorpayPremiumPublicStatus(),
+      googlePlayPackageName: getGooglePlayBillingServerStatus().packageName,
+    });
+  });
+
+  app.get(['/api/subscriptions/status', '/api/premium/status'], (req, res) => {
+    const resolved = resolvePremiumEntitlementForRequest(req);
+
+    return res.json({
+      success: true,
+      authenticated: Boolean(resolved.session),
+      entitlement: resolved.entitlement,
+      history: resolved.history.slice(0, 15).map((s) => ({
+        id: s.id,
+        productId: s.productId,
+        planName: s.planName,
+        priceInr: s.priceInr,
+        billingCycle: s.billingCycle,
+        platform: s.platform,
+        status: s.status,
+        autoRenewing: s.autoRenewing,
+        startDate: s.startDate || new Date(s.startTimeMillis).toISOString(),
+        expiryDate: s.expiryDate,
+        lastVerifiedAt: s.lastVerifiedAt,
+        orderId: s.razorpayOrderId || s.orderId,
+        paymentId: s.razorpayPaymentId,
+        customerEmail: s.customerEmail,
+      })),
+    });
+  });
+
+  // ============================================================================
+  // 2. RAZORPAY PREMIUM SUBSCRIPTION ROUTES (SERVER-SIDE VERIFIED, NO OTP)
+  // ============================================================================
+
+  app.post('/api/premium/razorpay/create-order', async (req, res) => {
     try {
-      const customer = resolveOptionalCustomer(req);
-      if (!customer) {
-        return res.status(200).json({
-          success: true,
-          authenticated: false,
-          entitlement: evaluateCustomerEntitlement(null),
-          history: [],
-        });
+      const resolved = resolvePremiumEntitlementForRequest(req);
+      const rawPlatform = String(req.body?.clientPlatform || '').trim().toLowerCase();
+      const normalizedPlatform =
+        rawPlatform === 'android_play' ||
+        rawPlatform === 'android_play_app' ||
+        rawPlatform === 'android'
+          ? 'android_play'
+          : 'web';
+      const result = await createRazorpayPremiumOrder({
+        planId: String(req.body?.planId || req.body?.productId || '').trim(),
+        customerEmail: String(req.body?.customerEmail || req.body?.email || '').trim(),
+        customerName: typeof req.body?.customerName === 'string' ? req.body.customerName : undefined,
+        clientPlatform: normalizedPlatform,
+        externalTransactionToken:
+          typeof req.body?.externalTransactionToken === 'string'
+            ? req.body.externalTransactionToken
+            : undefined,
+        existingSession: resolved.session,
+        userAgent: req.headers['user-agent'],
+      });
+
+      if (result.ok && result.entitlementToken) {
+        setPremiumSessionCookie(res, result.entitlementToken);
       }
-
-      const entitlement = evaluateCustomerEntitlement(customer.id);
-      const db = getDb();
-      const history = (db.premiumSubscriptions || [])
-        .filter(s => s.customerId === customer.id && s.platform === 'android_google_play')
-        .map(s => ({
-          id: s.id,
-          productId: s.productId,
-          planName: s.planName,
-          priceInr: s.priceInr,
-          billingCycle: s.billingCycle,
-          status: s.status,
-          autoRenewing: s.autoRenewing,
-          expiryDate: s.expiryDate,
-          lastVerifiedAt: s.lastVerifiedAt,
-          orderId: s.orderId,
-        }));
-
-      return res.status(200).json({
-        success: true,
-        authenticated: true,
-        entitlement,
-        history,
-      });
-    } catch {
-      return res.status(500).json({
-        success: false,
-        error: 'Could not check subscription status.',
-      });
-    }
-  });
-
-  // Verify a newly completed Google Play subscription purchase on the server
-  app.post('/api/subscriptions/google-play/verify', requireCustomerSession, async (req, res) => {
-    try {
-      const customer = (req as any).customerAccount as CustomerAccount;
-      const result = await verifyAndPersistGooglePlayPurchase({
-        customer,
-        productId: req.body?.productId,
-        purchaseToken: req.body?.purchaseToken,
-        packageName: req.body?.packageName,
-      });
-
-      if (!result.ok) {
-        return res.status(result.statusCode).json({
-          success: false,
-          errorCode: result.errorCode,
-          error: result.error,
-        });
-      }
-
-      return res.status(200).json({
-        success: true,
-        entitlement: result.entitlement,
-        subscription: result.record
-          ? {
-              id: result.record.id,
-              productId: result.record.productId,
-              planName: result.record.planName,
-              priceInr: result.record.priceInr,
-              status: result.record.status,
-              expiryDate: result.record.expiryDate,
-              autoRenewing: result.record.autoRenewing,
-              lastVerifiedAt: result.record.lastVerifiedAt,
-            }
-          : null,
-      });
-    } catch {
-      return res.status(500).json({
-        success: false,
-        errorCode: 'SUBSCRIPTION_VERIFY_ERROR',
-        error: 'Unable to verify Google Play subscription right now. Please try again shortly.',
-      });
-    }
-  });
-
-  // Restore purchases after reinstall or login on another device
-  app.post('/api/subscriptions/google-play/restore', requireCustomerSession, async (req, res) => {
-    try {
-      const customer = (req as any).customerAccount as CustomerAccount;
-      const purchases = Array.isArray(req.body?.purchases) ? req.body.purchases : [];
-      const result = await restoreCustomerGooglePlayPurchases({
-        customer,
-        purchases,
-      });
 
       return res.status(result.statusCode).json({
         success: result.ok,
-        restoredCount: result.restoredCount,
-        entitlement: result.entitlement,
-        warnings: result.warnings,
-        message: result.message,
+        premiumToken: result.entitlementToken,
+        ...result,
       });
-    } catch {
+    } catch (err: any) {
       return res.status(500).json({
         success: false,
-        errorCode: 'RESTORE_PURCHASE_ERROR',
-        error: 'Unable to restore purchases right now. Please try again shortly.',
+        error: err?.message || 'Unable to create Razorpay Premium order.',
       });
     }
   });
 
-  // Google Play Real-Time Developer Notifications (RTDN) Pub/Sub Push Endpoint
-  app.post('/api/subscriptions/google-play/rtdn', async (req, res) => {
+  app.post('/api/premium/razorpay/verify', async (req, res) => {
     try {
-      const headerToken =
-        typeof req.headers['x-google-play-rtdn-token'] === 'string'
-          ? req.headers['x-google-play-rtdn-token']
-          : typeof req.query.token === 'string'
-          ? req.query.token
-          : '';
-      const result = await processGooglePlayRtdnNotification({
-        providedToken: headerToken,
-        body: req.body,
+      const { token } = extractPremiumSessionToken(req);
+      const result = await verifyRazorpayPremiumPayment({
+        razorpayOrderId: String(req.body?.razorpay_order_id || '').trim(),
+        razorpayPaymentId: String(req.body?.razorpay_payment_id || '').trim(),
+        razorpaySignature: String(req.body?.razorpay_signature || '').trim(),
+        existingSessionToken: token,
+        userAgent: req.headers['user-agent'],
+      });
+
+      if (result.ok && result.entitlementToken) {
+        setPremiumSessionCookie(res, result.entitlementToken);
+      }
+
+      return res.status(result.statusCode).json({
+        success: result.ok,
+        premiumToken: result.entitlementToken,
+        ...result,
+      });
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        error: err?.message || 'Unable to verify Razorpay Premium payment.',
+      });
+    }
+  });
+
+  // Dedicated Razorpay Webhook endpoint for WindowCut Pro Premium (HMAC-SHA256 verified)
+  app.post('/api/premium/razorpay/webhook', (req, res) => {
+    try {
+      const rawBody: Buffer | string = (req as any).rawBody || JSON.stringify(req.body || {});
+      const signatureHeader = String(req.headers['x-razorpay-signature'] || '').trim();
+      const eventIdHeader = String(req.headers['x-razorpay-event-id'] || '').trim();
+
+      const result = processRazorpayPremiumWebhook({
+        rawBody,
+        parsedBody: req.body,
+        signatureHeader,
+        eventIdHeader: eventIdHeader || undefined,
       });
 
       return res.status(result.statusCode).json({
         received: result.ok,
-        message: result.message,
+        ...result,
       });
-    } catch {
+    } catch (err: any) {
       return res.status(500).json({
         received: false,
-        message: 'Failed to process Google Play RTDN notification.',
+        error: err?.message || 'Premium webhook processing error.',
       });
     }
   });
 
-  // ========================================================================
-  // 2. ADMIN PANEL AD MANAGEMENT & SUBSCRIPTION STATISTICS ROUTES
-  // ========================================================================
-
-  app.get('/api/admin/monetization', deps.verifyAdminToken, (req, res) => {
+  // Safe No-OTP Restore Premium (verifies BOTH email + Razorpay Payment/Order ID or Grant ID)
+  app.post('/api/premium/restore', async (req, res) => {
     try {
-      const dashboard = getAdminMonetizationDashboard({
-        status: typeof req.query.status === 'string' ? req.query.status : undefined,
-        productId: typeof req.query.productId === 'string' ? req.query.productId : undefined,
-        search: typeof req.query.search === 'string' ? req.query.search : undefined,
+      const result = await restoreRazorpayPremiumEntitlement({
+        customerEmail: String(req.body?.customerEmail || req.body?.email || '').trim(),
+        paymentOrOrderId: String(
+          req.body?.paymentOrOrderId ||
+            req.body?.razorpay_payment_id ||
+            req.body?.razorpay_order_id ||
+            ''
+        ).trim(),
+        ipKey: getClientIp(req),
+        userAgent: req.headers['user-agent'],
       });
 
-      return res.status(200).json({
-        success: true,
-        ...dashboard,
+      if (result.ok && result.entitlementToken) {
+        setPremiumSessionCookie(res, result.entitlementToken);
+      }
+
+      return res.status(result.statusCode).json({
+        success: result.ok,
+        premiumToken: result.entitlementToken,
+        ...result,
       });
-    } catch {
+    } catch (err: any) {
       return res.status(500).json({
         success: false,
-        error: 'Failed to load monetization dashboard data.',
+        error: err?.message || 'Unable to restore Premium access right now.',
       });
     }
+  });
+
+  // Modular Google Play External Transaction token storage hook (for Play Console 24h reporting)
+  app.post('/api/premium/play/report-external-transaction', (req, res) => {
+    const result = recordExternalTransactionToken({
+      subscriptionId: String(req.body?.subscriptionId || req.body?.razorpayOrderId || '').trim(),
+      externalTransactionToken: String(req.body?.externalTransactionToken || '').trim(),
+    });
+    return res.status(result.statusCode).json({
+      success: result.ok,
+      ...result,
+    });
+  });
+
+  // ============================================================================
+  // 3. GOOGLE PLAY BILLING VERIFY, RESTORE & RTDN WEBHOOK (NO OTP REQUIRED)
+  // ============================================================================
+
+  app.post('/api/subscriptions/google-play/verify', async (req, res) => {
+    try {
+      const productId = String(req.body?.productId || '').trim() as PremiumPlanId;
+      const purchaseToken = String(req.body?.purchaseToken || '').trim();
+      const packageName =
+        typeof req.body?.packageName === 'string' ? req.body.packageName.trim() : undefined;
+
+      const resolved = resolvePremiumEntitlementForRequest(req);
+      let entitlementId = resolved.session?.entitlementId;
+      let issuedToken: string | undefined;
+
+      if (!entitlementId) {
+        const issued = issuePremiumSession({ userAgent: req.headers['user-agent'] });
+        entitlementId = issued.session.entitlementId;
+        issuedToken = issued.token;
+      }
+
+      const syntheticCustomer = buildSyntheticPlayCustomer(
+        entitlementId,
+        resolved.session?.customerEmail
+      );
+
+      const result = await verifyAndPersistGooglePlayPurchase({
+        customer: syntheticCustomer,
+        productId,
+        purchaseToken,
+        packageName,
+      });
+
+      if (result.ok && issuedToken) {
+        setPremiumSessionCookie(res, issuedToken);
+      }
+
+      return res.status(result.statusCode).json({
+        success: result.ok,
+        premiumToken: issuedToken,
+        entitlementToken: issuedToken,
+        ...result,
+      });
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        errorCode: 'VERIFY_ERROR',
+        error: err?.message || 'Unable to verify Google Play subscription right now.',
+      });
+    }
+  });
+
+  app.post('/api/subscriptions/google-play/restore', async (req, res) => {
+    try {
+      const purchases = Array.isArray(req.body?.purchases) ? req.body.purchases : [];
+      const resolved = resolvePremiumEntitlementForRequest(req);
+      let entitlementId = resolved.session?.entitlementId;
+      let issuedToken: string | undefined;
+
+      if (!entitlementId) {
+        const issued = issuePremiumSession({ userAgent: req.headers['user-agent'] });
+        entitlementId = issued.session.entitlementId;
+        issuedToken = issued.token;
+      }
+
+      const syntheticCustomer = buildSyntheticPlayCustomer(
+        entitlementId,
+        resolved.session?.customerEmail
+      );
+
+      const result = await restoreCustomerGooglePlayPurchases({
+        customer: syntheticCustomer,
+        purchases,
+      });
+
+      // Also check if current session already has an active Razorpay or Manual entitlement
+      const refreshed = resolvePremiumEntitlementForRequest(req);
+      const effectiveEntitlement =
+        result.entitlement?.isPremium ? result.entitlement : refreshed.entitlement;
+
+      if (effectiveEntitlement?.isPremium && issuedToken) {
+        setPremiumSessionCookie(res, issuedToken);
+      }
+
+      return res.status(result.statusCode).json({
+        success: result.ok,
+        premiumToken: effectiveEntitlement?.isPremium ? issuedToken : undefined,
+        entitlementToken: effectiveEntitlement?.isPremium ? issuedToken : undefined,
+        entitlement: effectiveEntitlement,
+        message: effectiveEntitlement?.isPremium
+          ? 'Premium subscription restored successfully.'
+          : result.message,
+        warnings: result.warnings,
+      });
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        error: err?.message || 'Unable to restore Google Play purchases right now.',
+      });
+    }
+  });
+
+  app.post('/api/subscriptions/google-play/rtdn', async (req, res) => {
+    try {
+      const queryToken = typeof req.query.token === 'string' ? req.query.token : undefined;
+      const headerToken =
+        typeof req.headers['x-rtdn-token'] === 'string' ? req.headers['x-rtdn-token'] : undefined;
+
+      const result = await processGooglePlayRtdnNotification({
+        body: req.body,
+        providedToken: queryToken || headerToken,
+      });
+
+      return res.status(result.statusCode).json({
+        success: result.ok,
+        ...result,
+      });
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        error: err?.message || 'RTDN processing error.',
+      });
+    }
+  });
+
+  // ============================================================================
+  // 4. ADMIN PANEL: ADMOB, PREMIUM PLANS, COMPLIANCE, SUBSCRIPTIONS, GRANT/REVOKE
+  // ============================================================================
+
+  app.get('/api/admin/monetization', deps.verifyAdminToken, (req, res) => {
+    const overview = getAdminPremiumOverview({
+      status: typeof req.query.status === 'string' ? req.query.status : undefined,
+      platform: typeof req.query.platform === 'string' ? req.query.platform : undefined,
+      productId: typeof req.query.productId === 'string' ? req.query.productId : undefined,
+      search: typeof req.query.search === 'string' ? req.query.search : undefined,
+    });
+
+    return res.json({
+      success: true,
+      adSettings: getServerAdMobSettings(),
+      billingServerStatus: getGooglePlayBillingServerStatus(),
+      ...overview,
+    });
   });
 
   app.put('/api/admin/monetization/config', deps.verifyAdminToken, (req, res) => {
     try {
-      const payload = req.body?.adSettings && typeof req.body.adSettings === 'object'
-        ? req.body.adSettings
-        : req.body;
-      const result = updateServerAdMobSettings(payload || {});
-      return res.status(result.statusCode).json({
-        success: result.ok,
-        error: result.error,
-        adSettings: result.adSettings,
+      const payload = req.body?.adSettings || req.body || {};
+      const updated = updateServerAdMobSettings(payload);
+      if (!updated.ok) {
+        return res.status(updated.statusCode || 400).json({
+          success: false,
+          error: updated.error || 'Failed to save AdMob configuration.',
+        });
+      }
+      return res.json({
+        success: true,
+        adSettings: updated.adSettings,
       });
-    } catch {
-      return res.status(500).json({
+    } catch (err: any) {
+      return res.status(400).json({
         success: false,
-        error: 'Failed to persist AdMob configuration.',
+        error: err?.message || 'Failed to save AdMob configuration.',
       });
     }
+  });
+
+  app.get('/api/admin/premium/overview', deps.verifyAdminToken, (req, res) => {
+    const overview = getAdminPremiumOverview({
+      status: typeof req.query.status === 'string' ? req.query.status : undefined,
+      platform: typeof req.query.platform === 'string' ? req.query.platform : undefined,
+      productId: typeof req.query.productId === 'string' ? req.query.productId : undefined,
+      search: typeof req.query.search === 'string' ? req.query.search : undefined,
+    });
+    return res.json({
+      success: true,
+      billingServerStatus: getGooglePlayBillingServerStatus(),
+      ...overview,
+    });
+  });
+
+  app.put('/api/admin/premium/plans', deps.verifyAdminToken, (req, res) => {
+    const result = updateAdminPremiumPlans(req.body?.plans);
+    return res.status(result.statusCode).json({
+      success: result.ok,
+      ...result,
+    });
+  });
+
+  app.put('/api/admin/premium/compliance', deps.verifyAdminToken, (req, res) => {
+    const result = updateAdminBillingCompliance(req.body?.billingCompliance || req.body || {});
+    return res.status(result.statusCode).json({
+      success: result.ok,
+      ...result,
+    });
+  });
+
+  app.post('/api/admin/premium/grant', deps.verifyAdminToken, (req, res) => {
+    const result = adminGrantPremiumAccess({
+      customerEmail: String(req.body?.customerEmail || ''),
+      customerName: typeof req.body?.customerName === 'string' ? req.body.customerName : undefined,
+      planId: typeof req.body?.planId === 'string' ? req.body.planId : undefined,
+      durationDays: req.body?.durationDays !== undefined ? Number(req.body.durationDays) : undefined,
+      reason: String(req.body?.reason || ''),
+    });
+    return res.status(result.statusCode).json({
+      success: result.ok,
+      ...result,
+    });
+  });
+
+  app.post('/api/admin/premium/revoke', deps.verifyAdminToken, (req, res) => {
+    const result = adminRevokePremiumAccess({
+      subscriptionId: String(req.body?.subscriptionId || ''),
+      reason: String(req.body?.reason || ''),
+    });
+    return res.status(result.statusCode).json({
+      success: result.ok,
+      ...result,
+    });
   });
 }

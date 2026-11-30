@@ -455,15 +455,14 @@ export const DoorCalculator: React.FC<DoorCalculatorProps> = ({
     return undefined;
   }, [isWidthValid, isHeightValid, widthInch, heightInch, selectedDoor]);
 
-  // Server-authoritative calculation state (strictly gated behind verified customer login)
+  // Server-authoritative calculation state (freely accessible without login)
   const [serverCalculation, setServerCalculation] = useState<CalculationResult | null>(null);
   const [isCalculatingPrice, setIsCalculatingPrice] = useState<boolean>(false);
   const [calcError, setCalcError] = useState<string | null>(null);
 
-  // Active calculation result visible ONLY when customer is authenticated
-  const calculation: CalculationResult | null = currentCustomer ? serverCalculation : null;
+  const calculation: CalculationResult | null = serverCalculation;
 
-  // Keep latest inputs in a ref so post-OTP login auto-resume calculates exact entered values
+  // Keep latest inputs in a ref
   const calcInputsRef = useRef({
     doorId: selectedDoor?.id,
     doorName: selectedDoor?.name,
@@ -503,14 +502,6 @@ export const DoorCalculator: React.FC<DoorCalculatorProps> = ({
     selectedHardwareId,
     hardwareQty,
   ]);
-
-  // Immediately clear calculated results when customer logs out (restores mandatory login gate)
-  useEffect(() => {
-    if (!currentCustomer) {
-      setServerCalculation(null);
-      setCalcError(null);
-    }
-  }, [currentCustomer]);
 
   const runServerDoorCalculation = async (options?: {
     triggerInterstitial?: boolean;
@@ -556,17 +547,6 @@ export const DoorCalculator: React.FC<DoorCalculatorProps> = ({
         }, 650);
       }
     } catch (err: any) {
-      if (err?.code === 'CUSTOMER_AUTH_REQUIRED' || err?.status === 401) {
-        setServerCalculation(null);
-        if (onRequireCalculationLogin) {
-          onRequireCalculationLogin(() =>
-            runServerDoorCalculation({ triggerInterstitial: true, scrollToResult: true })
-          );
-        } else {
-          setCalcError('Please login with your mobile number to view your calculation results.');
-        }
-        return;
-      }
       setCalcError(err?.message || 'Unable to calculate door price right now. Please try again.');
     } finally {
       setIsCalculatingPrice(false);
@@ -578,29 +558,18 @@ export const DoorCalculator: React.FC<DoorCalculatorProps> = ({
       setCalcError('Please enter valid width and height dimensions to calculate door price.');
       return;
     }
-    if (!currentCustomer) {
-      if (onRequireCalculationLogin) {
-        onRequireCalculationLogin(() =>
-          runServerDoorCalculation({ triggerInterstitial: true, scrollToResult: true })
-        );
-      } else {
-        setCalcError('Please login with your mobile number to view your calculation results.');
-      }
-      return;
-    }
     runServerDoorCalculation({ triggerInterstitial: true, scrollToResult: true });
   };
 
-  // For already logged-in customers who already calculated once, smoothly keep server breakdown synced when options change
+  // Once calculated, smoothly keep server breakdown synced when options change
   useEffect(() => {
-    if (!currentCustomer || !serverCalculation) return;
+    if (!serverCalculation) return;
     if (!isWidthValid || !isHeightValid || widthInch <= 0 || heightInch <= 0) return;
     const timer = window.setTimeout(() => {
       runServerDoorCalculation({ triggerInterstitial: false, scrollToResult: false });
     }, 350);
     return () => window.clearTimeout(timer);
   }, [
-    currentCustomer?.id,
     selectedDoor?.id,
     widthInch,
     heightInch,
@@ -1845,12 +1814,12 @@ Please provide official factory dispatch schedule and installation assistance.`;
                     </div>
 
                     <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#FAF8F4] border border-[#E5E5E5] text-xs font-semibold text-[#555555]">
-                      <Lock className="w-3.5 h-3.5 text-[#C89211]" />
-                      <span>{currentCustomer ? 'Click Calculate for Factory Price' : 'Mobile Login Required for Results'}</span>
+                      <Calculator className="w-3.5 h-3.5 text-[#C89211]" />
+                      <span>Click Calculate for Factory Price</span>
                     </div>
                   </div>
 
-                  {/* Selected Specification Summary (No Calculated Prices Rendered) */}
+                  {/* Selected Specification Summary */}
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs bg-[#F8F8F6] rounded-2xl p-4 border border-[#E5E5E5]">
                     <div>
                       <span className="text-[#666666] block text-[11px]">Wood / Material</span>
@@ -1878,12 +1847,6 @@ Please provide official factory dispatch schedule and installation assistance.`;
                     <Calculator className="w-5 h-5 text-white" />
                     <span>{isCalculatingPrice ? 'Calculating Factory Price...' : 'Calculate Door Price'}</span>
                   </button>
-
-                  {!currentCustomer && (
-                    <p className="text-[11px] text-[#666666] text-center">
-                      Enter all your measurements above, then click <strong>Calculate Door Price</strong>. Your specs are kept intact after quick mobile OTP login.
-                    </p>
-                  )}
                 </div>
               ) : (
                 <>

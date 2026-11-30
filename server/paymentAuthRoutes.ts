@@ -1,134 +1,59 @@
+import crypto from 'crypto';
 import type express from 'express';
 import { getDb } from './db.ts';
-import {
-  CUSTOMER_COOKIE_NAME,
-  CUSTOMER_SESSION_TTL_MS,
-  getCustomerAccountSummary,
-  getSmsProviderStatus,
-  requestMobileOtp,
-  resolveCustomerFromToken,
-  revokeCustomerSession,
-  updateCustomerProfile,
-  verifyMobileOtp,
-} from './otpService.ts';
 import {
   createRazorpayOrderForCustomer,
   exportPaymentsToCsv,
   getAdminPaymentSettingsSummary,
   getPublicPaymentConfig,
+  normalizeIndianMobile,
   processRazorpayWebhook,
   queryAdminPayments,
   recordClientFailureOrCancel,
   syncRazorpayTransactionStatus,
   updateAdminPaymentSettings,
   verifyCheckoutPayment,
+  type PaymentCustomerRef,
   type PricingCalculators,
 } from './razorpayService.ts';
-import { evaluateCustomerEntitlement } from './googlePlayBillingService.ts';
-import type { CustomerAccount } from '../src/types.ts';
+import {
+  isWindowCutPremiumWebhookPayload,
+  processRazorpayPremiumWebhook,
+} from './premiumSubscriptionService.ts';
 
-function parseCookies(cookieHeader?: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  if (!cookieHeader) return out;
-  for (const part of cookieHeader.split(';')) {
-    const idx = part.indexOf('=');
-    if (idx === -1) continue;
-    const key = part.slice(0, idx).trim();
-    const val = part.slice(idx + 1).trim();
-    if (key) out[key] = decodeURIComponent(val);
-  }
-  return out;
+function resolveGuestPaymentCustomer(req: express.Request): PaymentCustomerRef {
+  const body = req.body || {};
+  const deviceToken = String(
+    req.headers['x-fabricator-token'] || body.deviceId || ''
+  )
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .slice(0, 64);
+
+  const guestId = deviceToken
+    ? `guest_${deviceToken}`
+    : `guest_${crypto.randomBytes(6).toString('hex')}`;
+
+  const rawName = typeof body.customerName === 'string' ? body.customerName.trim().slice(0, 80) : '';
+  const rawMobile = normalizeIndianMobile(body.customerMobile);
+  const rawEmail = typeof body.customerEmail === 'string' ? body.customerEmail.trim().toLowerCase().slice(0, 140) : '';
+  const rawCity = typeof body.customerCity === 'string' ? body.customerCity.trim().slice(0, 80) : '';
+
+  return {
+    id: guestId,
+    name: rawName || 'Workshop Customer',
+    mobile: rawMobile,
+    email: rawEmail || undefined,
+    city: rawCity || undefined,
+  };
 }
 
-function extractCustomerToken(req: express.Request): { token: string | null; viaCookie: boolean } {
-  const authHeader = req.headers.authorization;
-  if (authHeader && authHeader.startsWith('Bearer ')) {
-    const token = authHeader.slice(7).trim();
-    if (token.startsWith('jhd_cust_')) return { token, viaCookie: false };
-  }
-  const headerToken = req.headers['x-customer-token'];
-  if (typeof headerToken === 'string' && headerToken.startsWith('jhd_cust_')) {
-    return { token: headerToken.trim(), viaCookie: false };
-  }
-  const cookies = parseCookies(req.headers.cookie);
-  if (cookies[CUSTOMER_COOKIE_NAME]) {
-    return { token: cookies[CUSTOMER_COOKIE_NAME], viaCookie: true };
-  }
-  return { token: null, viaCookie: false };
-}
-
-function isSafeCookieMutation(req: express.Request): boolean {
-  // Require custom X-Requested-With header or matching Origin/Host for cookie-authenticated mutations
-  if (String(req.headers['x-requested-with'] || '').toLowerCase() === 'xmlhttprequest') {
-    return true;
-  }
-  const origin = String(req.headers.origin || '').trim();
-  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').trim();
-  if (origin && host) {
-    try {
-      const originHost = new URL(origin).host;
-      if (originHost === host) return true;
-    } catch {
-      return false;
-    }
-  }
-  return false;
-}
-
-function setCustomerSessionCookie(res: express.Response, token: string): void {
-  const maxAgeSec = Math.floor(CUSTOMER_SESSION_TTL_MS / 1000);
-  // Emit HttpOnly; Secure; SameSite=None; Partitioned so persistent login works in HTTPS iframes & browsers
-  res.setHeader(
-    'Set-Cookie',
-    `${CUSTOMER_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; Max-Age=${maxAgeSec}; HttpOnly; Secure; SameSite=None; Partitioned`
-  );
-}
-
-function clearCustomerSessionCookie(res: express.Response): void {
-  res.setHeader(
-    'Set-Cookie',
-    `${CUSTOMER_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None; Partitioned`
-  );
-}
-
-export function requireCustomerAuth(
-  req: express.Request,
-  res: express.Response,
-  next: express.NextFunction
-) {
-  const { token, viaCookie } = extractCustomerToken(req);
-  if (!token) {
-    return res.status(401).json({
-      success: false,
-      errorCode: 'CUSTOMER_AUTH_REQUIRED',
-      error: 'Please sign in with your mobile number (OTP) to continue.',
-    });
-  }
-
-  const isMutation = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method.toUpperCase());
-  if (viaCookie && isMutation && !isSafeCookieMutation(req)) {
-    return res.status(403).json({
-      success: false,
-      errorCode: 'CSRF_CHECK_FAILED',
-      error: 'Invalid request origin for session-authenticated action.',
-    });
-  }
-
-  const resolved = resolveCustomerFromToken(token);
-  if (!resolved) {
-    return res.status(401).json({
-      success: false,
-      errorCode: 'CUSTOMER_SESSION_EXPIRED',
-      error: 'Your session has expired. Please sign in again with OTP.',
-    });
-  }
-
-  (req as any).customerAccount = resolved.customer;
-  (req as any).customerToken = token;
-  next();
-}
-
-export function registerPaymentAndOtpRoutes(
+/**
+ * Registers physical business-order Razorpay payment routes & Admin payment management routes.
+ * Completely separated from digital WindowCut Pro Premium subscriptions (see monetizationRoutes.ts).
+ * All obsolete SMS OTP / APITXT authentication routes have been removed.
+ */
+export function registerPaymentRoutes(
   app: express.Express,
   deps: {
     verifyAdminToken: express.RequestHandler;
@@ -137,140 +62,7 @@ export function registerPaymentAndOtpRoutes(
   }
 ): void {
   // ==========================================
-  // 1. CUSTOMER MOBILE OTP AUTHENTICATION ROUTES
-  // ==========================================
-
-  app.get('/api/customer-auth/provider-status', (_req, res) => {
-    const status = getSmsProviderStatus();
-    res.json({
-      success: true,
-      ...status,
-    });
-  });
-
-  app.post('/api/customer-auth/send-otp', async (req, res) => {
-    try {
-      const clientIp =
-        String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() ||
-        req.ip ||
-        req.socket.remoteAddress ||
-        'unknown';
-      const result = await requestMobileOtp({
-        rawMobile: req.body?.mobile,
-        clientIp,
-      });
-      return res.status(result.statusCode).json({
-        success: result.ok,
-        ...result,
-      });
-    } catch {
-      return res.status(500).json({
-        success: false,
-        errorCode: 'OTP_SERVICE_ERROR',
-        error: 'OTP SMS service is temporarily unavailable. Please try again shortly.',
-      });
-    }
-  });
-
-  app.post('/api/customer-auth/verify-otp', (req, res) => {
-    try {
-      const clientIp =
-        String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() ||
-        req.ip ||
-        req.socket.remoteAddress ||
-        'unknown';
-      const result = verifyMobileOtp({
-        rawMobile: req.body?.mobile,
-        rawOtp: req.body?.otp,
-        customerName: req.body?.name,
-        clientIp,
-        userAgent: req.headers['user-agent'],
-      });
-
-      if (!result.ok || !result.token || !result.customer) {
-        return res.status(result.statusCode).json({
-          success: false,
-          errorCode: result.errorCode,
-          error: result.error,
-          attemptsRemaining: result.attemptsRemaining,
-        });
-      }
-
-      setCustomerSessionCookie(res, result.token);
-      const summary = getCustomerAccountSummary(result.customer);
-      return res.status(200).json({
-        success: true,
-        isNewUser: result.isNewUser,
-        token: result.token,
-        expiresAt: result.expiresAt,
-        ...summary,
-      });
-    } catch {
-      return res.status(500).json({
-        success: false,
-        errorCode: 'OTP_VERIFY_ERROR',
-        error: 'Unable to verify OTP right now. Please try again shortly.',
-      });
-    }
-  });
-
-  app.get('/api/customer-auth/me', (req, res) => {
-    const { token } = extractCustomerToken(req);
-    const resolved = token ? resolveCustomerFromToken(token) : null;
-    if (!resolved) {
-      return res.status(200).json({
-        success: true,
-        authenticated: false,
-        customer: null,
-        entitlement: evaluateCustomerEntitlement(null),
-        payments: [],
-        quotes: [],
-        orders: [],
-      });
-    }
-    const summary = getCustomerAccountSummary(resolved.customer);
-    return res.json({
-      success: true,
-      authenticated: true,
-      ...summary,
-    });
-  });
-
-  app.put('/api/customer-auth/profile', requireCustomerAuth, (req, res) => {
-    const customer = (req as any).customerAccount as CustomerAccount;
-    const updated = updateCustomerProfile(customer.id, {
-      name: req.body?.name,
-      email: req.body?.email,
-      city: req.body?.city,
-      address: req.body?.address,
-    });
-    if (!updated) {
-      return res.status(404).json({ success: false, error: 'Customer account not found.' });
-    }
-    return res.json({
-      success: true,
-      customer: updated,
-    });
-  });
-
-  app.post('/api/customer-auth/logout', (req, res) => {
-    const { token, viaCookie } = extractCustomerToken(req);
-    if (viaCookie && !isSafeCookieMutation(req)) {
-      return res.status(403).json({
-        success: false,
-        errorCode: 'CSRF_CHECK_FAILED',
-        error: 'Invalid request origin for logout action.',
-      });
-    }
-    if (token) {
-      revokeCustomerSession(token);
-    }
-    clearCustomerSessionCookie(res);
-    return res.json({ success: true, message: 'Signed out successfully.' });
-  });
-
-  // ==========================================
-  // 2. RAZORPAY CUSTOMER PAYMENT ROUTES
+  // 1. RAZORPAY PHYSICAL ORDER & QUOTATION PAYMENT ROUTES (NO OTP REQUIRED)
   // ==========================================
 
   app.get('/api/payments/config', (_req, res) => {
@@ -280,9 +72,9 @@ export function registerPaymentAndOtpRoutes(
     });
   });
 
-  app.post('/api/payments/create-order', requireCustomerAuth, async (req, res) => {
+  app.post('/api/payments/create-order', async (req, res) => {
     try {
-      const customer = (req as any).customerAccount as CustomerAccount;
+      const customer = resolveGuestPaymentCustomer(req);
       // Note: Any req.body.amount is strictly ignored; server calculates price from authoritative DB/config
       const result = await createRazorpayOrderForCustomer({
         customer,
@@ -308,9 +100,9 @@ export function registerPaymentAndOtpRoutes(
     }
   });
 
-  app.post('/api/payments/verify', requireCustomerAuth, async (req, res) => {
+  app.post('/api/payments/verify', async (req, res) => {
     try {
-      const customer = (req as any).customerAccount as CustomerAccount;
+      const customer = resolveGuestPaymentCustomer(req);
       const result = await verifyCheckoutPayment({
         customer,
         razorpayOrderId: req.body?.razorpay_order_id,
@@ -329,8 +121,8 @@ export function registerPaymentAndOtpRoutes(
     }
   });
 
-  app.post('/api/payments/mark-status', requireCustomerAuth, (req, res) => {
-    const customer = (req as any).customerAccount as CustomerAccount;
+  app.post('/api/payments/mark-status', (req, res) => {
+    const customer = resolveGuestPaymentCustomer(req);
     const result = recordClientFailureOrCancel({
       customer,
       razorpayOrderId: String(req.body?.razorpay_order_id || '').trim(),
@@ -344,15 +136,24 @@ export function registerPaymentAndOtpRoutes(
     });
   });
 
-  app.get('/api/payments/my-history', requireCustomerAuth, (req, res) => {
-    const customer = (req as any).customerAccount as CustomerAccount;
-    const summary = getCustomerAccountSummary(customer);
+  app.get('/api/payments/my-history', (req, res) => {
+    const deviceToken = String(req.headers['x-fabricator-token'] || '')
+      .trim()
+      .replace(/[^a-zA-Z0-9_-]/g, '')
+      .slice(0, 64);
+    const db = getDb();
+    const guestId = deviceToken ? `guest_${deviceToken}` : '';
+    const payments = guestId
+      ? (db.payments || [])
+          .filter((p) => p.customerId === guestId)
+          .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+      : [];
+
     return res.json({
       success: true,
-      payments: summary.payments,
-      quotes: summary.quotes,
-      orders: summary.orders,
-      woodScanCredits: customer.woodScanCredits,
+      payments,
+      quotes: [],
+      orders: [],
     });
   });
 
@@ -360,25 +161,27 @@ export function registerPaymentAndOtpRoutes(
     const txKey = String(req.params.transactionId || '').trim();
     const db = getDb();
     const payment = (db.payments || []).find(
-      p => p.transactionId === txKey || p.id === txKey || p.razorpayOrderId === txKey
+      (p) => p.transactionId === txKey || p.id === txKey || p.razorpayOrderId === txKey
     );
     if (!payment) {
       return res.status(404).json({ success: false, error: 'Payment receipt not found.' });
     }
 
-    // Allow either the owning customer OR an authenticated admin
     const adminHeader = req.headers.authorization?.startsWith('Bearer ')
       ? req.headers.authorization.slice(7).trim()
       : String(req.headers['x-admin-token'] || '').trim();
     const isAdmin = deps.isValidAdminToken(adminHeader);
 
     if (!isAdmin) {
-      const { token } = extractCustomerToken(req);
-      const resolved = resolveCustomerFromToken(token);
-      if (!resolved || resolved.customer.id !== payment.customerId) {
-        return res.status(401).json({
+      const deviceToken = String(req.headers['x-fabricator-token'] || '')
+        .trim()
+        .replace(/[^a-zA-Z0-9_-]/g, '')
+        .slice(0, 64);
+      const guestId = deviceToken ? `guest_${deviceToken}` : '';
+      if (!guestId || payment.customerId !== guestId) {
+        return res.status(403).json({
           success: false,
-          error: 'Authentication required to access this payment receipt.',
+          error: 'Not authorized to access this payment receipt.',
         });
       }
     }
@@ -397,11 +200,27 @@ export function registerPaymentAndOtpRoutes(
   });
 
   // Razorpay Server-to-Server Webhook (verifies raw body HMAC-SHA256 signature)
+  // Automatically routes WindowCut Pro Premium events to premiumSubscriptionService while
+  // keeping physical door-order payments cleanly separated in db.payments.
   app.post('/api/payments/webhook', (req, res) => {
     try {
       const rawBody: Buffer | string = (req as any).rawBody || JSON.stringify(req.body || {});
       const signatureHeader = String(req.headers['x-razorpay-signature'] || '').trim();
       const eventIdHeader = String(req.headers['x-razorpay-event-id'] || '').trim();
+
+      if (isWindowCutPremiumWebhookPayload(req.body)) {
+        const premResult = processRazorpayPremiumWebhook({
+          rawBody,
+          parsedBody: req.body,
+          signatureHeader,
+          eventIdHeader: eventIdHeader || undefined,
+        });
+        return res.status(premResult.statusCode).json({
+          received: premResult.ok,
+          flow: 'windowcut_premium',
+          ...premResult,
+        });
+      }
 
       const result = processRazorpayWebhook({
         rawBody,
@@ -412,6 +231,7 @@ export function registerPaymentAndOtpRoutes(
 
       return res.status(result.statusCode).json({
         received: result.ok,
+        flow: 'business_order',
         ...result,
       });
     } catch (err: any) {
@@ -423,7 +243,7 @@ export function registerPaymentAndOtpRoutes(
   });
 
   // ==========================================
-  // 3. ADMIN PANEL PAYMENT MANAGEMENT & SETTINGS
+  // 2. ADMIN PANEL PAYMENT MANAGEMENT & SETTINGS
   // ==========================================
 
   app.get('/api/admin/payments', deps.verifyAdminToken, (req, res) => {
@@ -449,7 +269,7 @@ export function registerPaymentAndOtpRoutes(
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader(
       'Content-Disposition',
-      `attachment; filename="jai-hanuman-door-payments-${dateStamp}.csv"`
+      `attachment; filename="windowcut-pro-payments-${dateStamp}.csv"`
     );
     return res.status(200).send(csv);
   });
@@ -466,7 +286,6 @@ export function registerPaymentAndOtpRoutes(
     return res.json({
       success: true,
       paymentSettings: getAdminPaymentSettingsSummary(),
-      smsProvider: getSmsProviderStatus(),
     });
   });
 

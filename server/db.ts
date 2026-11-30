@@ -48,6 +48,9 @@ import type {
   PaymentWebhookEventRecord,
   PaymentGatewaySettings,
   PremiumSubscriptionRecord,
+  PremiumPlanDefinition,
+  BillingComplianceSettings,
+  PremiumSessionRecord,
   WindowSystemDefinition,
   SavedWindowSystemCalculation,
 } from '../src/types.ts';
@@ -126,6 +129,10 @@ export interface DatabaseSchema {
   paymentWebhookEvents?: PaymentWebhookEventRecord[];
   paymentSettings?: PaymentGatewaySettings;
   premiumSubscriptions?: PremiumSubscriptionRecord[];
+  premiumPlans?: PremiumPlanDefinition[];
+  billingCompliance?: BillingComplianceSettings;
+  premiumSessions?: PremiumSessionRecord[];
+  premiumWebhookEvents?: PaymentWebhookEventRecord[];
   version?: number;
   lastModified?: string;
   auditLogs?: AdminAuditLogItem[];
@@ -1525,7 +1532,6 @@ function normalizeDatabaseSchema(existingData: DatabaseSchema): DatabaseSchema {
               ? 'WindowCut Pro — Sliding Window Fabrication Calculator'
               : ps.checkoutDescription,
             checkoutThemeColor: isLegacyThemeColor ? '#0B5ED7' : ps.checkoutThemeColor,
-            smsProvider: 'apitxt',
             updatedAt: ps.updatedAt,
           };
         })()
@@ -1535,7 +1541,6 @@ function normalizeDatabaseSchema(existingData: DatabaseSchema): DatabaseSchema {
           checkoutBrandName: 'WindowCut Pro',
           checkoutDescription: 'WindowCut Pro — Sliding Window Fabrication Calculator',
           checkoutThemeColor: '#0B5ED7',
-          smsProvider: 'apitxt',
         },
     premiumSubscriptions: Array.isArray(existingData.premiumSubscriptions)
       ? existingData.premiumSubscriptions

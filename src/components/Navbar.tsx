@@ -274,33 +274,6 @@ export const Navbar: React.FC<NavbarProps> = ({
               <span>{isPremium ? 'Premium Active' : 'Go Premium'}</span>
             </button>
 
-            {/* Customer Mobile OTP Login / Verified Account Button */}
-            {currentCustomer ? (
-              <button
-                id="nav-customer-account-btn"
-                type="button"
-                onClick={() => onOpenProfile && onOpenProfile('payments')}
-                title={`Signed in as ${currentCustomer.name} (+91 ${currentCustomer.mobile})`}
-                className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg bg-[#EFF6FF] hover:bg-[#DBEAFE] text-[#0B5ED7] border border-[#BFDBFE] transition-colors text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <User className="w-4 h-4 text-[#0B5ED7]" />
-                <span className="max-w-[96px] truncate">{currentCustomer.name}</span>
-              </button>
-            ) : (
-              onOpenCustomerAuth && (
-                <button
-                  id="nav-customer-login-btn"
-                  type="button"
-                  onClick={onOpenCustomerAuth}
-                  title="Sign in with Mobile OTP"
-                  className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg bg-[#F8FAFC] hover:bg-[#EFF6FF] text-[#0F172A] hover:text-[#0B5ED7] border border-[#E2E8F0] transition-colors text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <User className="w-4 h-4 text-[#0B5ED7]" />
-                  <span>Login</span>
-                </button>
-              )
-            )}
-
             {/* Saved Estimates / Sheets Button */}
             <button
               id="nav-favorites-btn"

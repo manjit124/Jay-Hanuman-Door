@@ -1299,13 +1299,33 @@ export function updateServerAdMobSettings(input: Partial<AdMobSettings>): {
 
 export function getPublicMonetizationConfig(customerId?: string | null): MonetizationPublicConfig {
   const billingStatus = getGooglePlayBillingServerStatus();
+  const db = getDb();
   return {
     adSettings: getServerAdMobSettings(),
     entitlement: evaluateCustomerEntitlement(customerId),
-    plans: [
-      PREMIUM_PLAN_CATALOG.JHD_ADFREE_MONTHLY,
-      PREMIUM_PLAN_CATALOG.JHD_ADFREE_YEARLY,
-    ],
+    plans:
+      Array.isArray(db.premiumPlans) && db.premiumPlans.length > 0
+        ? db.premiumPlans
+        : [
+            PREMIUM_PLAN_CATALOG.JHD_ADFREE_MONTHLY,
+            PREMIUM_PLAN_CATALOG.JHD_ADFREE_YEARLY,
+          ],
+    billingCompliance: db.billingCompliance || {
+      googlePlayBillingEnabled: true,
+      googlePlayAlternativeBillingEnrolled: false,
+      enableRazorpayInAndroidApp: false,
+      enableRazorpayOnWeb: true,
+      alternativeBillingMode: 'google_play_only',
+      externalTransactionReportingRequired: true,
+      externalTransactionReportingWindowHours: 24,
+    },
+    razorpayPremium: {
+      configured: false,
+      mode: db.paymentSettings?.mode === 'live' ? 'live' : 'test',
+      keyId: '',
+      webhookSecretSet: Boolean(process.env.RAZORPAY_WEBHOOK_SECRET?.trim()),
+      missingEnvVars: [],
+    },
     googlePlayPackageName: billingStatus.packageName,
     googlePlayVerificationConfigured: billingStatus.configured,
   };

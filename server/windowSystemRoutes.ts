@@ -1,7 +1,6 @@
 import crypto from 'crypto';
 import type express from 'express';
 import { getDb, saveDb } from './db.ts';
-import { requireCustomerAuth } from './paymentAuthRoutes.ts';
 import {
   WINDOW_SYSTEM_CATEGORIES,
   createDefaultIndianWindowSystems,
@@ -275,16 +274,26 @@ export function registerWindowSystemRoutes(
   });
 
   // =========================================================================
-  // AUTHENTICATED CUSTOMER SAVED CUTTING LISTS
+  // WORKSPACE SAVED CUTTING LISTS (NO OTP LOGIN REQUIRED)
   // =========================================================================
 
-  app.get('/api/window-systems/saved', requireCustomerAuth, (req, res) => {
+  const resolveWorkspaceOwnerId = (req: express.Request): string => {
+    const token = String(
+      req.headers['x-fabricator-token'] || req.headers['x-device-id'] || ''
+    )
+      .trim()
+      .replace(/[^a-zA-Z0-9_-]/g, '')
+      .slice(0, 64);
+    return token ? `fab_${token}` : 'fab_default_workspace';
+  };
+
+  app.get('/api/window-systems/saved', (req, res) => {
     try {
-      const authCustomer = (req as any).authCustomer;
+      const ownerId = resolveWorkspaceOwnerId(req);
       const db = getDb();
       const all = Array.isArray(db.savedWindowSystemCalcs) ? db.savedWindowSystemCalcs : [];
       const mine = all
-        .filter((item) => item.customerId === authCustomer.id)
+        .filter((item) => item.customerId === ownerId)
         .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
 
       return res.json({
@@ -299,9 +308,9 @@ export function registerWindowSystemRoutes(
     }
   });
 
-  app.post('/api/window-systems/saved', requireCustomerAuth, (req, res) => {
+  app.post('/api/window-systems/saved', (req, res) => {
     try {
-      const authCustomer = (req as any).authCustomer;
+      const ownerId = resolveWorkspaceOwnerId(req);
       const body = req.body || {};
       const result = body.result;
 
@@ -331,9 +340,9 @@ export function registerWindowSystemRoutes(
       const now = new Date().toISOString();
       const record: SavedWindowSystemCalculation = {
         id: `wsc-${crypto.randomBytes(6).toString('hex')}`,
-        customerId: authCustomer.id,
+        customerId: ownerId,
         projectName: sanitizeText(body.projectName, 120) || `${systemName} Cutting List`,
-        customerName: sanitizeText(body.customerName, 120) || authCustomer.name || 'Workshop Client',
+        customerName: sanitizeText(body.customerName, 120) || 'Workshop Client',
         systemId,
         systemName,
         categoryId: VALID_CATEGORIES.has(result.categoryId) ? result.categoryId : 'sliding',
@@ -347,8 +356,8 @@ export function registerWindowSystemRoutes(
         db.savedWindowSystemCalcs = [];
       }
       db.savedWindowSystemCalcs.unshift(record);
-      // Keep max 200 records per customer to prevent unbounded growth
-      const customerRecords = db.savedWindowSystemCalcs.filter((r) => r.customerId === authCustomer.id);
+      // Keep max 200 records per workspace to prevent unbounded growth
+      const customerRecords = db.savedWindowSystemCalcs.filter((r) => r.customerId === ownerId);
       if (customerRecords.length > 200) {
         const dropIds = new Set(customerRecords.slice(200).map((r) => r.id));
         db.savedWindowSystemCalcs = db.savedWindowSystemCalcs.filter((r) => !dropIds.has(r.id));
@@ -367,9 +376,9 @@ export function registerWindowSystemRoutes(
     }
   });
 
-  app.delete('/api/window-systems/saved/:id', requireCustomerAuth, (req, res) => {
+  app.delete('/api/window-systems/saved/:id', (req, res) => {
     try {
-      const authCustomer = (req as any).authCustomer;
+      const ownerId = resolveWorkspaceOwnerId(req);
       const targetId = sanitizeText(req.params.id, 80);
       const db = getDb();
       const list = Array.isArray(db.savedWindowSystemCalcs) ? db.savedWindowSystemCalcs : [];
@@ -377,7 +386,7 @@ export function registerWindowSystemRoutes(
       if (!existing) {
         return res.status(404).json({ success: false, error: 'Saved cutting list not found.' });
       }
-      if (existing.customerId !== authCustomer.id) {
+      if (existing.customerId !== ownerId) {
         return res.status(403).json({ success: false, error: 'Not authorized to delete this record.' });
       }
       db.savedWindowSystemCalcs = list.filter((r) => r.id !== targetId);

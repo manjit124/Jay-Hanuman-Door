@@ -57,7 +57,7 @@ export const AdminPaymentsTab: React.FC<AdminPaymentsTabProps> = ({ settings, sh
   const [exporting, setExporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Payment & OTP Settings
+  // Payment Gateway Settings
   const [configData, setConfigData] = useState<AdminPaymentSettingsResponse | null>(null);
   const [selectedMode, setSelectedMode] = useState<RazorpayMode>('test');
   const [checkoutBrandName, setCheckoutBrandName] = useState('Jai Hanuman Door');
@@ -237,10 +237,10 @@ export const AdminPaymentsTab: React.FC<AdminPaymentsTabProps> = ({ settings, sh
         <div>
           <h2 className="font-serif text-xl font-bold text-[#1A1A1A] flex items-center gap-2">
             <CreditCard className="w-5 h-5 text-[#C89211]" />
-            <span>Razorpay Payments &amp; OTP Gateway</span>
+            <span>Razorpay Business Payments</span>
           </h2>
           <p className="text-xs text-[#666666] mt-0.5">
-            Monitor verified customer payments, reconcile Razorpay orders, export CSV reports, and verify server credentials.
+            Monitor verified physical door, chaukhat, and credit-pack Razorpay orders, export CSV reports, and verify server credentials. Digital WindowCut Pro Premium plans are managed in Ads &amp; Premium.
           </p>
         </div>
 
@@ -268,7 +268,7 @@ export const AdminPaymentsTab: React.FC<AdminPaymentsTabProps> = ({ settings, sh
             }`}
           >
             <Settings className="w-3.5 h-3.5" />
-            <span>Payment &amp; OTP Settings</span>
+            <span>Gateway Settings</span>
           </button>
         </div>
       </div>
@@ -524,7 +524,7 @@ export const AdminPaymentsTab: React.FC<AdminPaymentsTabProps> = ({ settings, sh
           </div>
         </div>
       ) : (
-        /* Payment & OTP Settings Sub-Tab (Zero secrets exposed) */
+        /* Payment Gateway Settings Sub-Tab (Zero secrets exposed) */
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <form
             onSubmit={handleSaveSettings}
@@ -672,7 +672,7 @@ export const AdminPaymentsTab: React.FC<AdminPaymentsTabProps> = ({ settings, sh
                 </span>
               </div>
 
-              <div className="flex items-center justify-between py-2 border-b border-[#F2F2F2]">
+              <div className="flex items-center justify-between py-2">
                 <div>
                   <div className="font-semibold text-[#1A1A1A]">Razorpay Webhook Secret</div>
                   <div className="font-mono text-[11px] text-[#666666]">RAZORPAY_WEBHOOK_SECRET</div>
@@ -687,22 +687,6 @@ export const AdminPaymentsTab: React.FC<AdminPaymentsTabProps> = ({ settings, sh
                   {configData?.paymentSettings.credentialsStatus.webhookSecretSet
                     ? 'Configured'
                     : 'Not Configured'}
-                </span>
-              </div>
-
-              <div className="flex items-center justify-between py-2">
-                <div>
-                  <div className="font-semibold text-[#1A1A1A]">APITXT SMS OTP Provider</div>
-                  <div className="font-mono text-[11px] text-[#666666]">
-                    APITXT_API_KEY
-                  </div>
-                </div>
-                <span
-                  className={`font-semibold ${
-                    configData?.smsProvider.configured ? 'text-emerald-700' : 'text-amber-700'
-                  }`}
-                >
-                  {configData?.smsProvider.configured ? 'Configured' : 'Not Configured'}
                 </span>
               </div>
             </div>

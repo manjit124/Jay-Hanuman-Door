@@ -184,14 +184,14 @@ export const ChaukhatCalculator: React.FC<ChaukhatCalculatorProps> = ({
     [selectedDesignId]
   );
 
-  // Server-authoritative Chaukhat calculation result (strictly gated behind verified customer login)
+  // Server-authoritative Chaukhat calculation result (freely accessible without login)
   const [serverCalculationResult, setServerCalculationResult] = useState<ChaukhatCalculationResult | null>(null);
   const [isCalculatingPrice, setIsCalculatingPrice] = useState<boolean>(false);
   const [calcError, setCalcError] = useState<string | null>(null);
 
-  const calculationResult: ChaukhatCalculationResult | null = currentCustomer ? serverCalculationResult : null;
+  const calculationResult: ChaukhatCalculationResult | null = serverCalculationResult;
 
-  // Keep latest Chaukhat inputs in a ref for post-OTP auto-calculation
+  // Keep latest Chaukhat inputs in a ref
   const chaukhatInputsRef = useRef({
     woodTypeId: selectedWoodId,
     sectionSizeId: selectedSectionId,
@@ -225,20 +225,6 @@ export const ChaukhatCalculator: React.FC<ChaukhatCalculatorProps> = ({
     activeProduct?.id,
   ]);
 
-  // Clear calculation results immediately upon logout
-  useEffect(() => {
-    if (!currentCustomer) {
-      setServerCalculationResult(null);
-      setCalcError(null);
-      setAddedToCombined(false);
-      setShowQuotationModal(false);
-      setShowCombinedModal(false);
-      if (onUpdateCombinedChaukhat) {
-        onUpdateCombinedChaukhat(null);
-      }
-    }
-  }, [currentCustomer]);
-
   const runServerChaukhatCalculation = async (scrollToResult = false) => {
     const snap = chaukhatInputsRef.current;
     setIsCalculatingPrice(true);
@@ -264,15 +250,6 @@ export const ChaukhatCalculator: React.FC<ChaukhatCalculatorProps> = ({
         }, 100);
       }
     } catch (err: any) {
-      if (err?.code === 'CUSTOMER_AUTH_REQUIRED' || err?.status === 401) {
-        setServerCalculationResult(null);
-        if (onRequireCalculationLogin) {
-          onRequireCalculationLogin(() => runServerChaukhatCalculation(true));
-        } else {
-          setCalcError('Please login with your mobile number to view your calculation results.');
-        }
-        return;
-      }
       setCalcError(err?.message || 'Failed to calculate Chaukhat price. Please try again.');
     } finally {
       setIsCalculatingPrice(false);
@@ -280,26 +257,17 @@ export const ChaukhatCalculator: React.FC<ChaukhatCalculatorProps> = ({
   };
 
   const handleCalculateChaukhatPrice = () => {
-    if (!currentCustomer) {
-      if (onRequireCalculationLogin) {
-        onRequireCalculationLogin(() => runServerChaukhatCalculation(true));
-      } else {
-        setCalcError('Please login with your mobile number to view your calculation results.');
-      }
-      return;
-    }
     runServerChaukhatCalculation(true);
   };
 
-  // For already logged-in customers who already calculated once, keep result live on option adjustments
+  // Once calculated, keep result live on option adjustments
   useEffect(() => {
-    if (!currentCustomer || !serverCalculationResult) return;
+    if (!serverCalculationResult) return;
     const timer = window.setTimeout(() => {
       runServerChaukhatCalculation(false);
     }, 350);
     return () => window.clearTimeout(timer);
   }, [
-    currentCustomer?.id,
     selectedWoodId,
     selectedSectionId,
     customWidthInch,
@@ -893,15 +861,13 @@ export const ChaukhatCalculator: React.FC<ChaukhatCalculatorProps> = ({
                 <div className="space-y-3 pt-1">
                   <div className="p-4 rounded-2xl bg-[#FAF8F4] border border-stone-200 text-center space-y-2">
                     <div className="w-9 h-9 rounded-xl bg-[#FFF7E3] border border-[#C89211]/30 flex items-center justify-center mx-auto">
-                      <Lock className="w-4 h-4 text-[#C89211]" />
+                      <Calculator className="w-4 h-4 text-[#C89211]" />
                     </div>
                     <div className="text-xs font-bold text-stone-900">
-                      {currentCustomer ? 'Ready for Workshop Calculation' : 'Login Required to View Price'}
+                      Ready for Workshop Calculation
                     </div>
                     <p className="text-[11px] text-stone-500 leading-relaxed">
-                      {currentCustomer
-                        ? 'Click Calculate below to fetch your exact workshop estimate from our live pricing engine.'
-                        : 'Your selected wood, section size, frame opening, and design are ready. Click Calculate to login with your mobile number and view the price breakdown.'}
+                      Click Calculate below to fetch your exact Chaukhat estimate from our live pricing engine.
                     </p>
                   </div>
 

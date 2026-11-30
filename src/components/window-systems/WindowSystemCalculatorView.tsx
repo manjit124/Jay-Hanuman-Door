@@ -46,14 +46,13 @@ interface WindowSystemCalculatorViewProps {
   initialTrackCount?: number;
   initialShutterCount?: number;
   initialMosquitoNet?: boolean;
-  customerUser: CustomerAccount | null;
+  customerUser?: CustomerAccount | null;
   settings?: BusinessSettings;
   isAdminLoggedIn?: boolean;
   onBack: () => void;
   onSwitchSystem: (system: WindowSystemDefinition) => void;
   onOpenLegacySlidingWorkspace: (tab: 'single' | 'bulk' | 'settings') => void;
   onOpenAdminFormulaManager?: () => void;
-  onRequireCalculationLogin: (reason: string, onSuccess?: () => void) => boolean;
 }
 
 const EMPTY_CUSTOM_DEDUCTIONS: WindowCustomDeductionsInput = {
@@ -85,14 +84,13 @@ export const WindowSystemCalculatorView: React.FC<WindowSystemCalculatorViewProp
   initialTrackCount,
   initialShutterCount,
   initialMosquitoNet,
-  customerUser,
+  customerUser = null,
   settings,
   isAdminLoggedIn = false,
   onBack,
   onSwitchSystem,
   onOpenLegacySlidingWorkspace,
   onOpenAdminFormulaManager,
-  onRequireCalculationLogin,
 }) => {
   // Core Window Inputs
   const [windowLabel, setWindowLabel] = useState('W-1');
@@ -146,16 +144,12 @@ export const WindowSystemCalculatorView: React.FC<WindowSystemCalculatorViewProp
     }
   }, [customerUser?.name]);
 
-  // Load saved cutting lists when signed in
+  // Load saved cutting lists for this workspace (no login required)
   useEffect(() => {
-    if (!customerUser) {
-      setSavedList([]);
-      return;
-    }
     fetchSavedWindowSystemCalcs()
       .then((list) => setSavedList(list))
       .catch(() => {});
-  }, [customerUser?.id]);
+  }, []);
 
   const formulaReady = useMemo(() => isWindowSystemFormulaReady(system), [system]);
 
@@ -187,21 +181,11 @@ export const WindowSystemCalculatorView: React.FC<WindowSystemCalculatorViewProp
   };
 
   const handleCalculate = () => {
-    // Preserve mandatory OTP login gate before showing calculated cutting results
-    const allowed = onRequireCalculationLogin(
-      `Sign in with your mobile OTP to view cutting measurements for ${system.name}.`,
-      () => runCalculationInternal()
-    );
-    if (!allowed) return;
     runCalculationInternal();
   };
 
   const handleSaveCalculation = async () => {
     if (!result || result.status !== 'calculated') return;
-    const allowed = onRequireCalculationLogin(
-      'Sign in with your mobile OTP to save cutting lists to your account.'
-    );
-    if (!allowed) return;
 
     setSaving(true);
     setSaveError(null);
@@ -213,7 +197,7 @@ export const WindowSystemCalculatorView: React.FC<WindowSystemCalculatorViewProp
         result,
       });
       setSavedList((prev) => [saved, ...prev]);
-      setSaveMessage('Cutting list saved to your account.');
+      setSaveMessage('Cutting list saved to your workspace.');
     } catch (err: any) {
       setSaveError(err?.message || 'Unable to save cutting list.');
     } finally {
@@ -290,7 +274,7 @@ export const WindowSystemCalculatorView: React.FC<WindowSystemCalculatorViewProp
               ))}
           </select>
 
-          {customerUser && savedList.length > 0 && (
+          {savedList.length > 0 && (
             <button
               type="button"
               onClick={() => setShowSavedList((v) => !v)}

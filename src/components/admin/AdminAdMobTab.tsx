@@ -17,13 +17,22 @@ import {
   Users,
   Search,
   RefreshCw,
+  CreditCard,
+  PlusCircle,
+  Ban,
+  Save,
+  X,
 } from 'lucide-react';
 import {
   BusinessSettings,
   AdMobSettings,
+  BillingComplianceSettings,
   GooglePlayBillingServerStatus,
+  PremiumPlanDefinition,
+  PremiumPlanId,
   PremiumSubscriptionRecord,
   PremiumSubscriptionStats,
+  RazorpayPremiumPublicStatus,
 } from '../../types.ts';
 import {
   ADMOB_TEST_IDS,
@@ -36,8 +45,15 @@ import {
 } from '../../lib/admob/admobConfig.ts';
 import { adMobService } from '../../lib/admob/admobService.ts';
 import {
+  DEFAULT_BILLING_COMPLIANCE,
+  DEFAULT_RAZORPAY_PREMIUM_STATUS,
+  PREMIUM_PLANS,
+  adminGrantPremiumAccessApi,
+  adminRevokePremiumAccessApi,
   fetchAdminMonetizationDashboard,
+  saveAdminBillingCompliance,
   saveAdminMonetizationConfig,
+  saveAdminPremiumPlans,
 } from '../../lib/billing/playBillingService.ts';
 
 interface AdminAdMobTabProps {
@@ -117,14 +133,47 @@ export const AdminAdMobTab: React.FC<AdminAdMobTabProps> = ({
   const [testStatus, setTestStatus] = useState<string | null>(null);
   const [, setAnalyticsTick] = useState(0);
 
-  // Server-authoritative Google Play Subscription Statistics & Subscriber Table
+  // Server-authoritative Premium Subscriptions, Plans, Razorpay & Play Compliance State
   const [loadingDashboard, setLoadingDashboard] = useState(false);
   const [dashboardError, setDashboardError] = useState<string | null>(null);
   const [billingServerStatus, setBillingServerStatus] =
     useState<GooglePlayBillingServerStatus | null>(null);
+  const [razorpayStatus, setRazorpayStatus] = useState<RazorpayPremiumPublicStatus>(
+    DEFAULT_RAZORPAY_PREMIUM_STATUS
+  );
+  const [plansForm, setPlansForm] = useState<PremiumPlanDefinition[]>(PREMIUM_PLANS);
+  const [savingPlans, setSavingPlans] = useState(false);
+  const [plansNotice, setPlansNotice] = useState<string | null>(null);
+
+  const [complianceForm, setComplianceForm] = useState<BillingComplianceSettings>(
+    DEFAULT_BILLING_COMPLIANCE
+  );
+  const [savingCompliance, setSavingCompliance] = useState(false);
+  const [complianceNotice, setComplianceNotice] = useState<string | null>(null);
+
+  // Manual Grant Premium form
+  const [grantEmail, setGrantEmail] = useState('');
+  const [grantName, setGrantName] = useState('');
+  const [grantPlanId, setGrantPlanId] = useState<PremiumPlanId>('JHD_ADFREE_MONTHLY');
+  const [grantDurationDays, setGrantDurationDays] = useState<string>('');
+  const [grantReason, setGrantReason] = useState('');
+  const [granting, setGranting] = useState(false);
+  const [grantResult, setGrantResult] = useState<{
+    message: string;
+    grantReferenceId?: string;
+    isError?: boolean;
+  } | null>(null);
+
+  // Inline Revoke modal state (avoids window.prompt in iframe)
+  const [revokeTarget, setRevokeTarget] = useState<PremiumSubscriptionRecord | null>(null);
+  const [revokeReason, setRevokeReason] = useState('');
+  const [revoking, setRevoking] = useState(false);
+
   const [subStats, setSubStats] = useState<PremiumSubscriptionStats>({
     totalRecords: 0,
     activePremiumCustomers: 0,
+    activeAutoRenewingCount: 0,
+    cancelledActiveCount: 0,
     expiredSubscriptions: 0,
     cancelledActiveUntilExpiry: 0,
     pendingSubscriptions: 0,
@@ -133,10 +182,15 @@ export const AdminAdMobTab: React.FC<AdminAdMobTabProps> = ({
     yearlyActiveCount: 0,
     monthlyTotalCount: 0,
     yearlyTotalCount: 0,
+    razorpayActiveCount: 0,
+    googlePlayActiveCount: 0,
+    manualGrantActiveCount: 0,
+    razorpayRevenueInr: 0,
   });
   const [subscriptions, setSubscriptions] = useState<PremiumSubscriptionRecord[]>([]);
   const [subStatusFilter, setSubStatusFilter] = useState<string>('all');
   const [subPlanFilter, setSubPlanFilter] = useState<string>('all');
+  const [subPlatformFilter, setSubPlatformFilter] = useState<string>('all');
   const [subSearch, setSubSearch] = useState<string>('');
 
   const loadMonetizationDashboard = useCallback(
@@ -147,14 +201,20 @@ export const AdminAdMobTab: React.FC<AdminAdMobTabProps> = ({
         const data = await fetchAdminMonetizationDashboard({
           status: subStatusFilter,
           productId: subPlanFilter,
+          platform: subPlatformFilter,
           search: subSearch,
         });
         setBillingServerStatus(data.billingServerStatus);
+        if (data.razorpayPremium) setRazorpayStatus(data.razorpayPremium);
         setSubStats(data.stats);
         setSubscriptions(data.subscriptions);
-        if (hydrateForm && data.adSettings) {
-          setForm(normalizeAdForm(data.adSettings));
-          saveLocalAdMobSettings(data.adSettings);
+        if (hydrateForm) {
+          if (data.plans?.length) setPlansForm(data.plans);
+          if (data.billingCompliance) setComplianceForm(data.billingCompliance);
+          if (data.adSettings) {
+            setForm(normalizeAdForm(data.adSettings));
+            saveLocalAdMobSettings(data.adSettings);
+          }
         }
       } catch (err: any) {
         setDashboardError(err?.message || 'Could not load subscription statistics.');
@@ -162,7 +222,7 @@ export const AdminAdMobTab: React.FC<AdminAdMobTabProps> = ({
         setLoadingDashboard(false);
       }
     },
-    [subStatusFilter, subPlanFilter, subSearch]
+    [subStatusFilter, subPlanFilter, subPlatformFilter, subSearch]
   );
 
   useEffect(() => {
@@ -174,7 +234,91 @@ export const AdminAdMobTab: React.FC<AdminAdMobTabProps> = ({
       loadMonetizationDashboard(false);
     }, 250);
     return () => window.clearTimeout(timer);
-  }, [subStatusFilter, subPlanFilter, subSearch, loadMonetizationDashboard]);
+  }, [subStatusFilter, subPlanFilter, subPlatformFilter, subSearch, loadMonetizationDashboard]);
+
+  const handleSavePlans = async () => {
+    setSavingPlans(true);
+    setPlansNotice(null);
+    setDashboardError(null);
+    try {
+      const updated = await saveAdminPremiumPlans(plansForm);
+      setPlansForm(updated);
+      setPlansNotice('Premium plans saved and applied to checkout.');
+      window.setTimeout(() => setPlansNotice(null), 4000);
+    } catch (err: any) {
+      setDashboardError(err?.message || 'Failed to save Premium plans.');
+    } finally {
+      setSavingPlans(false);
+    }
+  };
+
+  const handleSaveCompliance = async () => {
+    setSavingCompliance(true);
+    setComplianceNotice(null);
+    setDashboardError(null);
+    try {
+      const updated = await saveAdminBillingCompliance(complianceForm);
+      setComplianceForm(updated);
+      setComplianceNotice('Google Play Alternative Billing compliance settings saved.');
+      window.setTimeout(() => setComplianceNotice(null), 4000);
+    } catch (err: any) {
+      setDashboardError(err?.message || 'Failed to update billing compliance settings.');
+    } finally {
+      setSavingCompliance(false);
+    }
+  };
+
+  const handleManualGrant = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!grantEmail.trim()) return;
+    setGranting(true);
+    setGrantResult(null);
+    try {
+      const parsedDays = grantDurationDays.trim() ? Number(grantDurationDays.trim()) : undefined;
+      const res = await adminGrantPremiumAccessApi({
+        customerEmail: grantEmail.trim(),
+        customerName: grantName.trim() || undefined,
+        planId: grantPlanId,
+        durationDays: parsedDays && Number.isFinite(parsedDays) && parsedDays > 0 ? parsedDays : undefined,
+        reason: grantReason.trim() || undefined,
+      });
+      setGrantResult({
+        message: `Premium granted to ${grantEmail.trim()}. Share the Grant Reference ID below with the user so they can restore Premium via Email + ID.`,
+        grantReferenceId: res.grantReferenceId,
+      });
+      setGrantEmail('');
+      setGrantName('');
+      setGrantDurationDays('');
+      setGrantReason('');
+      await loadMonetizationDashboard(false);
+    } catch (err: any) {
+      setGrantResult({
+        message: err?.message || 'Failed to grant Premium access.',
+        isError: true,
+      });
+    } finally {
+      setGranting(false);
+    }
+  };
+
+  const handleConfirmRevoke = async () => {
+    if (!revokeTarget) return;
+    setRevoking(true);
+    setDashboardError(null);
+    try {
+      await adminRevokePremiumAccessApi({
+        subscriptionId: revokeTarget.id,
+        reason: revokeReason.trim() || 'Revoked by Admin',
+      });
+      setRevokeTarget(null);
+      setRevokeReason('');
+      await loadMonetizationDashboard(false);
+    } catch (err: any) {
+      setDashboardError(err?.message || 'Failed to revoke Premium access.');
+    } finally {
+      setRevoking(false);
+    }
+  };
 
   const handleResetAnalytics = () => {
     adMobService.resetAnalytics();
@@ -393,23 +537,34 @@ export const AdminAdMobTab: React.FC<AdminAdMobTabProps> = ({
       )}
 
       {/* ===================================================================== */}
-      {/* SECTION 1: GOOGLE PLAY PREMIUM SUBSCRIPTION STATISTICS & SUBSCRIBERS  */}
+      {/* SECTION 1: PREMIUM PLANS, COMPLIANCE, RAZORPAY & PLAY SUBSCRIPTIONS   */}
       {/* ===================================================================== */}
       <div
         id="admin-premium-subscriptions-section"
-        className="p-5 rounded-2xl bg-white border border-[#E5E5E5] space-y-5"
+        className="p-5 rounded-2xl bg-white border border-[#E5E5E5] space-y-6"
       >
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h4 className="text-sm sm:text-base font-bold text-[#1A1A1A] flex items-center gap-2">
               <Crown className="w-4 h-4 text-[#C89211]" />
-              <span>Google Play Ad-Free Premium Subscription Statistics</span>
+              <span>WindowCut Pro Premium Subscriptions (Razorpay + Google Play)</span>
             </h4>
             <p className="text-xs text-[#666666] mt-0.5">
-              Verified Google Play Billing entitlements only (<code className="font-mono">JHD_ADFREE_MONTHLY</code> ₹49 &amp; <code className="font-mono">JHD_ADFREE_YEARLY</code> ₹399). Completely isolated from Razorpay one-time payments.
+              Manage Premium plans, Google Play Alternative Billing compliance, manual grants/revocations, and verified Razorpay &amp; Google Play subscriptions. Strictly isolated from physical door orders.
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border ${
+                razorpayStatus.configured
+                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                  : 'bg-amber-50 text-amber-800 border-amber-200'
+              }`}
+            >
+              {razorpayStatus.configured
+                ? `Razorpay ${razorpayStatus.mode.toUpperCase()} Ready`
+                : 'Razorpay Keys Pending (Env)'}
+            </span>
             {billingServerStatus && (
               <span
                 className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border ${
@@ -447,23 +602,26 @@ export const AdminAdMobTab: React.FC<AdminAdMobTabProps> = ({
             >
               {subStats.activePremiumCustomers}
             </span>
-          </div>
-
-          <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#E5E5E5]">
-            <span className="text-[11px] font-semibold text-[#555555] block">
-              Expired
-            </span>
-            <span
-              id="stat-expired-subscriptions"
-              className="text-2xl font-black text-[#1A1A1A] mt-1 block"
-            >
-              {subStats.expiredSubscriptions}
+            <span className="text-[10px] text-[#166534]">
+              RZP: {subStats.razorpayActiveCount ?? 0} · Play: {subStats.googlePlayActiveCount ?? 0} · Grant: {subStats.manualGrantActiveCount ?? 0}
             </span>
           </div>
 
           <div className="p-3.5 rounded-xl bg-[#FFF7E3]/70 border border-[#E7C77A]">
             <span className="text-[11px] font-semibold text-[#8C6308] block">
-              Monthly (₹49)
+              Razorpay Premium Rev.
+            </span>
+            <span className="text-2xl font-black text-[#1A1A1A] mt-1 block">
+              ₹{(subStats.razorpayRevenueInr ?? 0).toLocaleString('en-IN')}
+            </span>
+            <span className="text-[10px] text-[#7A5205]">
+              Webhook: {razorpayStatus.webhookSecretSet ? 'Verified' : 'Env Pending'}
+            </span>
+          </div>
+
+          <div className="p-3.5 rounded-xl bg-[#FFF7E3]/70 border border-[#E7C77A]">
+            <span className="text-[11px] font-semibold text-[#8C6308] block">
+              Monthly Active
             </span>
             <span
               id="stat-monthly-active"
@@ -478,7 +636,7 @@ export const AdminAdMobTab: React.FC<AdminAdMobTabProps> = ({
 
           <div className="p-3.5 rounded-xl bg-[#FFF7E3]/70 border border-[#E7C77A]">
             <span className="text-[11px] font-semibold text-[#8C6308] block">
-              Yearly (₹399)
+              Yearly Active
             </span>
             <span
               id="stat-yearly-active"
@@ -493,10 +651,13 @@ export const AdminAdMobTab: React.FC<AdminAdMobTabProps> = ({
 
           <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#E5E5E5]">
             <span className="text-[11px] font-semibold text-[#555555] block">
-              Cancelled (Grace)
+              Expired
             </span>
-            <span className="text-2xl font-black text-[#1A1A1A] mt-1 block">
-              {subStats.cancelledActiveUntilExpiry}
+            <span
+              id="stat-expired-subscriptions"
+              className="text-2xl font-black text-[#1A1A1A] mt-1 block"
+            >
+              {subStats.expiredSubscriptions}
             </span>
           </div>
 
@@ -511,10 +672,365 @@ export const AdminAdMobTab: React.FC<AdminAdMobTabProps> = ({
         </div>
 
         {dashboardError && (
-          <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700">
-            {dashboardError}
+          <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 flex items-center justify-between">
+            <span>{dashboardError}</span>
+            <button
+              type="button"
+              onClick={() => setDashboardError(null)}
+              className="text-rose-700 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
           </div>
         )}
+
+        {/* Premium Plan Editor + Play Compliance Grid */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {/* Editable Premium Plans */}
+          <div className="p-4 rounded-xl bg-[#FAF9F6] border border-[#E5E5E5] space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h5 className="text-xs font-bold text-[#1A1A1A] flex items-center gap-1.5">
+                  <CreditCard className="w-3.5 h-3.5 text-[#C89211]" />
+                  <span>Premium Subscription Plans</span>
+                </h5>
+                <p className="text-[11px] text-[#666666]">
+                  Configure plan name, INR price, duration (days), and active toggle. Prices are enforced server-side.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={savingPlans}
+                onClick={handleSavePlans}
+                className="px-3 py-1.5 rounded-lg bg-[#C89211] hover:bg-[#b07d08] text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60 shrink-0"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>{savingPlans ? 'Saving...' : 'Save Plans'}</span>
+              </button>
+            </div>
+
+            {plansNotice && (
+              <div className="p-2 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-800 font-semibold">
+                {plansNotice}
+              </div>
+            )}
+
+            <div className="space-y-2.5 text-xs">
+              {plansForm.map((plan, idx) => (
+                <div
+                  key={plan.productId}
+                  className="p-3 rounded-xl bg-white border border-[#E5E5E5] space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <code className="text-[11px] font-mono font-bold text-[#1A1A1A]">
+                      {plan.productId}
+                    </code>
+                    <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#1A1A1A] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={plan.enabled !== false}
+                        onChange={(e) => {
+                          const next = [...plansForm];
+                          next[idx] = { ...plan, enabled: e.target.checked };
+                          setPlansForm(next);
+                        }}
+                        className="w-4 h-4 accent-[#C89211] cursor-pointer"
+                      />
+                      <span>{plan.enabled !== false ? 'Enabled' : 'Disabled'}</span>
+                    </label>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <div>
+                      <label className="block text-[10px] font-semibold text-[#666666] mb-0.5">
+                        Plan Name
+                      </label>
+                      <input
+                        type="text"
+                        value={plan.name}
+                        onChange={(e) => {
+                          const next = [...plansForm];
+                          next[idx] = { ...plan, name: e.target.value };
+                          setPlansForm(next);
+                        }}
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-[#E5E5E5] bg-stone-50 text-xs text-[#1A1A1A]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-semibold text-[#666666] mb-0.5">
+                        Price (INR ₹)
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={100000}
+                        value={plan.priceInr}
+                        onChange={(e) => {
+                          const next = [...plansForm];
+                          next[idx] = {
+                            ...plan,
+                            priceInr: Math.max(1, Number(e.target.value) || 1),
+                          };
+                          setPlansForm(next);
+                        }}
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-[#E5E5E5] bg-stone-50 text-xs font-mono font-semibold text-[#1A1A1A]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-semibold text-[#666666] mb-0.5">
+                        Duration (Days)
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={3650}
+                        value={plan.durationDays}
+                        onChange={(e) => {
+                          const next = [...plansForm];
+                          next[idx] = {
+                            ...plan,
+                            durationDays: Math.max(1, Number(e.target.value) || 1),
+                          };
+                          setPlansForm(next);
+                        }}
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-[#E5E5E5] bg-stone-50 text-xs font-mono font-semibold text-[#1A1A1A]"
+                      />
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Google Play Alternative Billing Compliance */}
+          <div className="p-4 rounded-xl bg-[#FAF9F6] border border-[#E5E5E5] space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h5 className="text-xs font-bold text-[#1A1A1A] flex items-center gap-1.5">
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-700" />
+                  <span>Google Play Store Billing Compliance</span>
+                </h5>
+                <p className="text-[11px] text-[#666666]">
+                  Enforces Google Play India User Choice / Alternative Billing policy on Android builds (<code className="font-mono">com.doorstudio.ai</code>).
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={savingCompliance}
+                onClick={handleSaveCompliance}
+                className="px-3 py-1.5 rounded-lg bg-[#1A1A1A] hover:bg-stone-800 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60 shrink-0"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>{savingCompliance ? 'Saving...' : 'Save Policy'}</span>
+              </button>
+            </div>
+
+            {complianceNotice && (
+              <div className="p-2 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-800 font-semibold">
+                {complianceNotice}
+              </div>
+            )}
+
+            <div className="space-y-2.5 text-xs bg-white p-3 rounded-xl border border-[#E5E5E5]">
+              <label className="flex items-start justify-between gap-3 cursor-pointer">
+                <div>
+                  <span className="font-semibold text-[#1A1A1A] block">
+                    Google Play Billing Enabled (Android)
+                  </span>
+                  <span className="text-[11px] text-[#666666]">
+                    Primary Play Store in-app subscription checkout for Android users.
+                  </span>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={complianceForm.googlePlayBillingEnabled}
+                  onChange={(e) =>
+                    setComplianceForm({
+                      ...complianceForm,
+                      googlePlayBillingEnabled: e.target.checked,
+                    })
+                  }
+                  className="w-4 h-4 mt-0.5 accent-[#C89211] cursor-pointer shrink-0"
+                />
+              </label>
+
+              <label className="flex items-start justify-between gap-3 pt-2 border-t border-stone-100 cursor-pointer">
+                <div>
+                  <span className="font-semibold text-[#1A1A1A] block">
+                    Razorpay Premium on Web / PWA
+                  </span>
+                  <span className="text-[11px] text-[#666666]">
+                    Allow Razorpay Premium checkout in web browsers outside Google Play APK.
+                  </span>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={complianceForm.enableRazorpayOnWeb}
+                  onChange={(e) =>
+                    setComplianceForm({
+                      ...complianceForm,
+                      enableRazorpayOnWeb: e.target.checked,
+                    })
+                  }
+                  className="w-4 h-4 mt-0.5 accent-[#C89211] cursor-pointer shrink-0"
+                />
+              </label>
+
+              <label className="flex items-start justify-between gap-3 pt-2 border-t border-stone-100 cursor-pointer">
+                <div>
+                  <span className="font-semibold text-[#1A1A1A] block">
+                    Play Console Alternative Billing Enrolled (India)
+                  </span>
+                  <span className="text-[11px] text-[#666666]">
+                    Turn ON only after enrolling <code className="font-mono">com.doorstudio.ai</code> in Google Play Console User Choice / Alternative Billing &amp; external transaction reporting (24h window).
+                  </span>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={complianceForm.googlePlayAlternativeBillingEnrolled}
+                  onChange={(e) => {
+                    const enrolled = e.target.checked;
+                    setComplianceForm({
+                      ...complianceForm,
+                      googlePlayAlternativeBillingEnrolled: enrolled,
+                      enableRazorpayInAndroidApp: enrolled
+                        ? complianceForm.enableRazorpayInAndroidApp
+                        : false,
+                      alternativeBillingMode: enrolled ? 'user_choice_billing' : 'google_play_only',
+                    });
+                  }}
+                  className="w-4 h-4 mt-0.5 accent-[#C89211] cursor-pointer shrink-0"
+                />
+              </label>
+
+              <label
+                className={`flex items-start justify-between gap-3 pt-2 border-t border-stone-100 ${
+                  complianceForm.googlePlayAlternativeBillingEnrolled
+                    ? 'cursor-pointer'
+                    : 'opacity-50 cursor-not-allowed'
+                }`}
+              >
+                <div>
+                  <span className="font-semibold text-[#1A1A1A] block">
+                    Enable Razorpay Inside Android Play App
+                  </span>
+                  <span className="text-[11px] text-[#666666]">
+                    Server-locked OFF until Play Console enrollment above is enabled.
+                  </span>
+                </div>
+                <input
+                  type="checkbox"
+                  disabled={!complianceForm.googlePlayAlternativeBillingEnrolled}
+                  checked={
+                    complianceForm.googlePlayAlternativeBillingEnrolled &&
+                    complianceForm.enableRazorpayInAndroidApp
+                  }
+                  onChange={(e) =>
+                    setComplianceForm({
+                      ...complianceForm,
+                      enableRazorpayInAndroidApp: e.target.checked,
+                    })
+                  }
+                  className="w-4 h-4 mt-0.5 accent-[#C89211] cursor-pointer shrink-0"
+                />
+              </label>
+
+              <div className="pt-2 border-t border-stone-100 text-[11px] text-[#555555]">
+                Razorpay secrets (<code className="font-mono">RAZORPAY_*_KEY_SECRET</code>,{' '}
+                <code className="font-mono">RAZORPAY_WEBHOOK_SECRET</code>) are configured only in server environment variables and are never shown in Admin UI.
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Manual Grant Premium Access (with Audit Log) */}
+        <form
+          onSubmit={handleManualGrant}
+          className="p-4 rounded-xl bg-[#FAF9F6] border border-[#E5E5E5] space-y-3"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h5 className="text-xs font-bold text-[#1A1A1A] flex items-center gap-1.5">
+                <PlusCircle className="w-3.5 h-3.5 text-[#C89211]" />
+                <span>Manual Grant Premium Access (Audit Logged)</span>
+              </h5>
+              <p className="text-[11px] text-[#666666]">
+                Grant complimentary or support-verified Premium access by email. Generates a unique <code className="font-mono">GRANT-...</code> ID for safe restoration.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 text-xs">
+            <input
+              type="email"
+              required
+              value={grantEmail}
+              onChange={(e) => setGrantEmail(e.target.value)}
+              placeholder="Customer email *"
+              className="px-3 py-2 rounded-lg border border-[#E5E5E5] bg-white text-[#1A1A1A]"
+            />
+            <input
+              type="text"
+              value={grantName}
+              onChange={(e) => setGrantName(e.target.value)}
+              placeholder="Customer name (optional)"
+              className="px-3 py-2 rounded-lg border border-[#E5E5E5] bg-white text-[#1A1A1A]"
+            />
+            <select
+              value={grantPlanId}
+              onChange={(e) => setGrantPlanId(e.target.value as PremiumPlanId)}
+              className="px-3 py-2 rounded-lg border border-[#E5E5E5] bg-white text-[#1A1A1A] font-semibold"
+            >
+              {plansForm.map((p) => (
+                <option key={p.productId} value={p.productId}>
+                  {p.name} ({p.durationDays}d)
+                </option>
+              ))}
+            </select>
+            <input
+              type="number"
+              min={1}
+              max={3650}
+              value={grantDurationDays}
+              onChange={(e) => setGrantDurationDays(e.target.value)}
+              placeholder="Custom days (optional)"
+              className="px-3 py-2 rounded-lg border border-[#E5E5E5] bg-white text-[#1A1A1A]"
+            />
+            <input
+              type="text"
+              value={grantReason}
+              onChange={(e) => setGrantReason(e.target.value)}
+              placeholder="Audit reason (optional)"
+              className="px-3 py-2 rounded-lg border border-[#E5E5E5] bg-white text-[#1A1A1A]"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="submit"
+              disabled={granting || !grantEmail.trim()}
+              className="px-4 py-2 rounded-lg bg-[#C89211] hover:bg-[#b07d08] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+            >
+              <Crown className="w-3.5 h-3.5" />
+              <span>{granting ? 'Granting...' : 'Grant Premium Access'}</span>
+            </button>
+            {grantResult && (
+              <div
+                className={`text-xs px-3 py-1.5 rounded-lg border ${
+                  grantResult.isError
+                    ? 'bg-rose-50 border-rose-200 text-rose-800'
+                    : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                }`}
+              >
+                <span>{grantResult.message}</span>
+                {grantResult.grantReferenceId && (
+                  <code className="ml-2 font-mono font-bold px-1.5 py-0.5 rounded bg-white border border-emerald-300 text-emerald-900">
+                    {grantResult.grantReferenceId}
+                  </code>
+                )}
+              </div>
+            )}
+          </div>
+        </form>
 
         {/* Filter Controls */}
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 text-xs">
@@ -523,19 +1039,29 @@ export const AdminAdMobTab: React.FC<AdminAdMobTabProps> = ({
             <input
               type="text"
               value={subSearch}
-              onChange={e => setSubSearch(e.target.value)}
-              placeholder="Search subscriber name, mobile, or Google Play order ID..."
+              onChange={(e) => setSubSearch(e.target.value)}
+              placeholder="Search email, Razorpay payment ID, order ID, or Grant ID..."
               className="w-full pl-8 pr-3 py-2 rounded-xl bg-stone-50 border border-[#E5E5E5] text-[#1A1A1A]"
             />
           </div>
           <select
+            value={subPlatformFilter}
+            onChange={(e) => setSubPlatformFilter(e.target.value)}
+            className="px-3 py-2 rounded-xl bg-stone-50 border border-[#E5E5E5] text-[#1A1A1A] font-semibold"
+          >
+            <option value="all">All Sources</option>
+            <option value="razorpay_premium">Razorpay Premium</option>
+            <option value="android_google_play">Google Play Billing</option>
+            <option value="admin_manual">Admin Manual Grant</option>
+          </select>
+          <select
             value={subStatusFilter}
-            onChange={e => setSubStatusFilter(e.target.value)}
+            onChange={(e) => setSubStatusFilter(e.target.value)}
             className="px-3 py-2 rounded-xl bg-stone-50 border border-[#E5E5E5] text-[#1A1A1A] font-semibold"
           >
             <option value="all">All Statuses</option>
             <option value="active">Active</option>
-            <option value="cancelled">Cancelled (Active Until Expiry)</option>
+            <option value="cancelled">Cancelled (Until Expiry)</option>
             <option value="expired">Expired</option>
             <option value="pending">Pending</option>
             <option value="refunded">Refunded</option>
@@ -543,26 +1069,26 @@ export const AdminAdMobTab: React.FC<AdminAdMobTabProps> = ({
           </select>
           <select
             value={subPlanFilter}
-            onChange={e => setSubPlanFilter(e.target.value)}
+            onChange={(e) => setSubPlanFilter(e.target.value)}
             className="px-3 py-2 rounded-xl bg-stone-50 border border-[#E5E5E5] text-[#1A1A1A] font-semibold"
           >
             <option value="all">All Plans</option>
-            <option value="JHD_ADFREE_MONTHLY">Monthly (₹49)</option>
-            <option value="JHD_ADFREE_YEARLY">Yearly (₹399)</option>
+            <option value="JHD_ADFREE_MONTHLY">Monthly</option>
+            <option value="JHD_ADFREE_YEARLY">Yearly</option>
           </select>
         </div>
 
-        {/* Subscriber Table */}
+        {/* Unified Subscriber & Razorpay Premium Payments Table */}
         <div className="overflow-x-auto border border-[#E5E5E5] rounded-xl">
           <table className="w-full text-left border-collapse text-xs tabular-nums">
             <thead>
               <tr className="bg-[#FAFAF8] border-b border-[#E5E5E5] text-[11px] font-bold uppercase tracking-wider text-[#555555]">
-                <th className="py-2.5 px-3">Customer</th>
-                <th className="py-2.5 px-3">Plan / Product ID</th>
+                <th className="py-2.5 px-3">Customer / Email</th>
+                <th className="py-2.5 px-3">Plan &amp; Source</th>
+                <th className="py-2.5 px-3">Payment / Order ID</th>
                 <th className="py-2.5 px-3">Status</th>
-                <th className="py-2.5 px-3">Auto-Renew</th>
-                <th className="py-2.5 px-3">Expiry</th>
-                <th className="py-2.5 px-3">Last Verified</th>
+                <th className="py-2.5 px-3">Start → Expiry</th>
+                <th className="py-2.5 px-3 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#EFECE6]">
@@ -572,33 +1098,49 @@ export const AdminAdMobTab: React.FC<AdminAdMobTabProps> = ({
                     <div className="inline-flex items-center gap-2">
                       <Users className="w-4 h-4 text-stone-400" />
                       <span>
-                        No Google Play subscription records match the current filter yet.
+                        No Premium subscription records match the current filter yet.
                       </span>
                     </div>
                   </td>
                 </tr>
               ) : (
-                subscriptions.map(sub => {
+                subscriptions.map((sub) => {
                   const isCurrentlyEntitled =
                     (sub.status === 'active' || sub.status === 'cancelled') &&
                     sub.expiryTimeMillis > Date.now();
+                  const sourceLabel =
+                    sub.platform === 'razorpay_premium'
+                      ? 'Razorpay Premium'
+                      : sub.platform === 'admin_manual'
+                      ? 'Admin Grant'
+                      : 'Google Play';
                   return (
                     <tr key={sub.id} className="hover:bg-stone-50/70">
                       <td className="py-2.5 px-3">
                         <div className="font-semibold text-[#1A1A1A]">
-                          {sub.customerName || 'Customer'}
+                          {sub.customerName || 'Premium User'}
                         </div>
                         <div className="text-[11px] text-[#666666] font-mono">
-                          {sub.customerMobile ? `+91 ${sub.customerMobile}` : sub.customerId}
+                          {sub.customerEmail ||
+                            (sub.customerMobile ? `+91 ${sub.customerMobile}` : sub.customerId)}
                         </div>
                       </td>
                       <td className="py-2.5 px-3">
                         <div className="font-semibold text-[#1A1A1A]">
                           {sub.planName} (₹{sub.priceInr})
                         </div>
-                        <div className="text-[11px] font-mono text-[#666666]">
-                          {sub.productId}
+                        <div className="text-[11px] text-[#666666]">
+                          {sourceLabel}
+                          {sub.razorpayMode ? ` · ${sub.razorpayMode.toUpperCase()}` : ''}
                         </div>
+                      </td>
+                      <td className="py-2.5 px-3 font-mono text-[11px] text-[#555555]">
+                        {sub.razorpayPaymentId && (
+                          <div className="text-emerald-700 font-semibold">
+                            {sub.razorpayPaymentId}
+                          </div>
+                        )}
+                        <div>{sub.razorpayOrderId || sub.orderId || sub.purchaseTokenMasked}</div>
                       </td>
                       <td className="py-2.5 px-3">
                         <span
@@ -612,15 +1154,36 @@ export const AdminAdMobTab: React.FC<AdminAdMobTabProps> = ({
                         >
                           {sub.status}
                         </span>
+                        {sub.auditNote && (
+                          <div className="text-[10px] text-[#666666] mt-0.5 max-w-[140px] truncate">
+                            {sub.auditNote}
+                          </div>
+                        )}
                       </td>
-                      <td className="py-2.5 px-3 text-[#555555]">
-                        {sub.autoRenewing ? 'Yes' : 'No'}
+                      <td className="py-2.5 px-3 text-[#1A1A1A]">
+                        <div className="text-[11px] text-[#666666]">
+                          {formatDateShort(sub.startDate || sub.createdAt)} →
+                        </div>
+                        <div className="font-semibold">{formatDateShort(sub.expiryDate)}</div>
                       </td>
-                      <td className="py-2.5 px-3 font-medium text-[#1A1A1A]">
-                        {formatDateShort(sub.expiryDate)}
-                      </td>
-                      <td className="py-2.5 px-3 text-[#666666]">
-                        {formatDateShort(sub.lastVerifiedAt)}
+                      <td className="py-2.5 px-3 text-right">
+                        {isCurrentlyEntitled ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRevokeTarget(sub);
+                              setRevokeReason('');
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Ban className="w-3 h-3" />
+                            <span>Revoke</span>
+                          </button>
+                        ) : (
+                          <span className="text-[11px] text-[#888888]">
+                            {formatDateShort(sub.lastVerifiedAt)}
+                          </span>
+                        )}
                       </td>
                     </tr>
                   );
@@ -629,6 +1192,62 @@ export const AdminAdMobTab: React.FC<AdminAdMobTabProps> = ({
             </tbody>
           </table>
         </div>
+
+        {/* Inline Revoke Confirmation Modal (Zero window.prompt/alert) */}
+        {revokeTarget && (
+          <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className="w-full max-w-md bg-white border border-[#E5E5E5] rounded-2xl shadow-2xl p-5 space-y-4">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h5 className="text-sm font-bold text-[#1A1A1A]">Revoke Premium Access</h5>
+                  <p className="text-xs text-[#666666] mt-0.5">
+                    This immediately reverts{' '}
+                    <span className="font-mono font-semibold text-[#1A1A1A]">
+                      {revokeTarget.customerEmail || revokeTarget.customerName}
+                    </span>{' '}
+                    to the Free tier (AdMob ads restored). User data and calculation history remain preserved.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setRevokeTarget(null)}
+                  className="p-1 rounded-lg hover:bg-stone-100 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#1A1A1A] mb-1">
+                  Audit Reason
+                </label>
+                <input
+                  type="text"
+                  value={revokeReason}
+                  onChange={(e) => setRevokeReason(e.target.value)}
+                  placeholder="e.g., Refund processed or support cancellation"
+                  className="w-full px-3 py-2 rounded-xl border border-[#E5E5E5] text-xs text-[#1A1A1A]"
+                />
+              </div>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setRevokeTarget(null)}
+                  className="px-3.5 py-2 rounded-xl bg-stone-100 hover:bg-stone-200 text-xs font-semibold text-[#1A1A1A] cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={revoking}
+                  onClick={handleConfirmRevoke}
+                  className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+                >
+                  {revoking ? 'Revoking...' : 'Confirm Revoke'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* ===================================================================== */}

@@ -1624,15 +1624,14 @@ export interface PaymentGatewaySettings {
   checkoutBrandName: string;
   checkoutDescription: string;
   checkoutThemeColor: string;
-  smsProvider: 'apitxt';
   updatedAt?: string;
 }
 
 // ==========================================
-// GOOGLE PLAY BILLING PREMIUM SUBSCRIPTIONS
+// PREMIUM SUBSCRIPTIONS (GOOGLE PLAY + RAZORPAY ALTERNATIVE BILLING)
 // ==========================================
 
-export type PremiumPlanId = 'JHD_ADFREE_MONTHLY' | 'JHD_ADFREE_YEARLY';
+export type PremiumPlanId = 'JHD_ADFREE_MONTHLY' | 'JHD_ADFREE_YEARLY' | string;
 
 export type PremiumSubscriptionStatus =
   | 'none'
@@ -1643,6 +1642,11 @@ export type PremiumSubscriptionStatus =
   | 'refunded'
   | 'revoked';
 
+export type PremiumPlatformSource =
+  | 'android_google_play'
+  | 'razorpay_premium'
+  | 'admin_manual';
+
 export interface PremiumPlanDefinition {
   productId: PremiumPlanId;
   name: string;
@@ -1651,6 +1655,34 @@ export interface PremiumPlanDefinition {
   durationDays: number;
   billingLabel: string;
   savingsNote?: string;
+  enabled?: boolean;
+  benefits?: string[];
+  renewalTerms?: string;
+}
+
+export interface BillingComplianceSettings {
+  googlePlayBillingEnabled: boolean;
+  /**
+   * MUST remain false until the developer has enrolled in Google Play's
+   * India User Choice Billing / Alternative Billing program in Play Console.
+   */
+  googlePlayAlternativeBillingEnrolled: boolean;
+  /**
+   * Controls whether Razorpay Premium checkout is shown inside the Play Store Android APK.
+   * Server enforces that this can only be enabled when googlePlayAlternativeBillingEnrolled is true.
+   */
+  enableRazorpayInAndroidApp: boolean;
+  /**
+   * Allows Razorpay Premium checkout on web browsers / PWA outside Play Store APK.
+   */
+  enableRazorpayOnWeb: boolean;
+  alternativeBillingMode:
+    | 'google_play_only'
+    | 'user_choice_billing'
+    | 'alternative_billing_only';
+  externalTransactionReportingRequired: boolean;
+  externalTransactionReportingWindowHours: number;
+  updatedAt?: string;
 }
 
 export interface PremiumSubscriptionRecord {
@@ -1659,27 +1691,60 @@ export interface PremiumSubscriptionRecord {
   customerMobile: string;
   customerName: string;
   customerEmail?: string;
+  entitlementId?: string;
   productId: PremiumPlanId;
   planName: string;
   priceInr: number;
+  durationDays?: number;
   billingCycle: 'monthly' | 'yearly';
-  platform: 'android_google_play';
+  platform: PremiumPlatformSource;
   packageName: string;
-  purchaseTokenHash: string; // SHA-256 hash of Google Play purchaseToken
+  purchaseTokenHash: string; // SHA-256 hash of Google Play purchaseToken or Razorpay order/payment ref
   purchaseTokenMasked: string; // Masked preview for admin diagnostics only
   orderId?: string;
+  razorpayOrderId?: string;
+  razorpayPaymentId?: string;
+  razorpayMode?: RazorpayMode;
+  paymentStatus?: 'pending' | 'captured' | 'failed' | 'refunded' | 'manual_grant';
+  paymentMethod?: string;
+  razorpaySignatureVerified?: boolean;
+  webhookVerified?: boolean;
+  externalTransactionToken?: string;
+  externalTransactionReportStatus?: 'not_applicable' | 'pending_report' | 'reported';
+  externalTransactionReportedAt?: string;
   status: Exclude<PremiumSubscriptionStatus, 'none'>;
   autoRenewing: boolean;
   acknowledged: boolean;
+  startDate?: string;
   startTimeMillis: number;
   expiryTimeMillis: number;
   expiryDate: string; // ISO string
   cancelReason?: string;
   revokedAt?: string;
-  verificationSource: 'google_play_api' | 'rtdn_webhook';
+  auditNote?: string;
+  verificationSource:
+    | 'google_play_api'
+    | 'rtdn_webhook'
+    | 'razorpay_checkout_verify'
+    | 'razorpay_webhook'
+    | 'razorpay_api_restore'
+    | 'admin_manual';
   lastVerifiedAt: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface PremiumSessionRecord {
+  id: string;
+  entitlementId: string;
+  tokenHash: string; // SHA-256 hash of cookie/bearer entitlement session token
+  customerEmail?: string;
+  subscriptionId?: string;
+  createdAt: string;
+  lastUsedAt: string;
+  expiresAt: string;
+  revoked: boolean;
+  userAgent?: string;
 }
 
 export interface PremiumEntitlementSummary {
@@ -1693,11 +1758,15 @@ export interface PremiumEntitlementSummary {
   planName: string | null;
   priceInr: number | null;
   billingCycle: 'monthly' | 'yearly' | null;
+  startDate?: string | null;
   expiryTimeMillis: number | null;
   expiryDate: string | null;
   autoRenewing: boolean;
   lastVerifiedAt: string | null;
-  source: 'google_play_billing' | 'none';
+  source: 'google_play_billing' | 'razorpay_premium' | 'admin_manual' | 'none';
+  customerEmail?: string | null;
+  paymentId?: string | null;
+  orderId?: string | null;
   message?: string;
 }
 
@@ -1705,6 +1774,7 @@ export interface PremiumSubscriptionStats {
   activePremiumCustomers: number;
   activeAutoRenewingCount: number;
   cancelledActiveCount: number;
+  cancelledActiveUntilExpiry?: number;
   expiredSubscriptions: number;
   pendingSubscriptions: number;
   refundedOrRevokedSubscriptions: number;
@@ -1712,6 +1782,10 @@ export interface PremiumSubscriptionStats {
   yearlyActiveCount: number;
   monthlyTotalCount: number;
   yearlyTotalCount: number;
+  razorpayActiveCount?: number;
+  googlePlayActiveCount?: number;
+  manualGrantActiveCount?: number;
+  razorpayRevenueInr?: number;
   totalRecords: number;
 }
 
@@ -1723,10 +1797,20 @@ export interface GooglePlayBillingServerStatus {
   missingEnvVars: string[];
 }
 
+export interface RazorpayPremiumPublicStatus {
+  configured: boolean;
+  mode: RazorpayMode;
+  keyId: string;
+  webhookSecretSet: boolean;
+  missingEnvVars: string[];
+}
+
 export interface MonetizationPublicConfig {
   adSettings: AdMobSettings;
   entitlement: PremiumEntitlementSummary;
   plans: PremiumPlanDefinition[];
+  billingCompliance: BillingComplianceSettings;
+  razorpayPremium: RazorpayPremiumPublicStatus;
   googlePlayPackageName: string;
   googlePlayVerificationConfigured: boolean;
 }

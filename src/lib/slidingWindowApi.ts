@@ -9,7 +9,7 @@ import type {
   SlidingWindowUserSettings,
   WindowMeasurementUnit,
 } from '../types.ts';
-import { getAdminToken, getCustomerMemoryToken, resolveApiUrl } from './api.ts';
+import { getAdminToken, resolveApiUrl } from './api.ts';
 
 export interface FabricatorIdentity {
   ownerId: string;
@@ -66,14 +66,9 @@ function buildAuthHeaders(includeJsonContentType = true): Record<string, string>
   }
   const fabToken = inMemoryFabricatorToken;
   const adminToken = getAdminToken();
-  const customerToken = getCustomerMemoryToken();
-  // IMPORTANT: Send custom X-Customer-Token / X-Fabricator-Token / X-Admin-Token headers instead of
+  // IMPORTANT: Send custom X-Fabricator-Token / X-Admin-Token headers instead of
   // standard "Authorization: Bearer ..." so Google Cloud Run / AI Studio's reverse proxy
-  // never misinterprets our app session token as a Google OIDC token and redirects to
-  // /__cookie_check.html (which fetch follows and receives as HTTP 200 text/html).
-  if (customerToken) {
-    headers['X-Customer-Token'] = customerToken;
-  }
+  // never misinterprets our app session token as a Google OIDC token.
   if (fabToken) {
     headers['X-Fabricator-Token'] = fabToken;
   } else if (adminToken) {
@@ -235,16 +230,9 @@ async function swFetch<T>(
     const err = new Error(formatSlidingApiError(res.status, parsed, path)) as Error & {
       status?: number;
       errorCode?: string;
-      code?: string;
     };
     err.status = res.status;
     err.errorCode = parsed?.errorCode;
-    if (
-      parsed?.errorCode === 'CUSTOMER_AUTH_REQUIRED' ||
-      parsed?.errorCode === 'CUSTOMER_SESSION_EXPIRED'
-    ) {
-      err.code = 'CUSTOMER_AUTH_REQUIRED';
-    }
     throw err;
   }
   return parsed as T;
@@ -515,10 +503,6 @@ export async function scanNotebookPhotoApi(
     );
     return validateScanNotebookResponse(res);
   } catch (err: any) {
-    // Do not swallow customer login requirement; let UI prompt OTP login
-    if (err?.code === 'CUSTOMER_AUTH_REQUIRED') {
-      throw err;
-    }
     // Recover seamlessly once if server restarted and invalidated an older guest fabricator token
     if (err?.errorCode === 'FABRICATOR_AUTH_REQUIRED') {
       inMemoryFabricatorToken = null;

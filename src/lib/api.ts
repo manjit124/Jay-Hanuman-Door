@@ -895,32 +895,42 @@ export function getAdminAuthHeaders(): Record<string, string> {
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
-// Keep Customer session token strictly in memory (never localStorage); persistent reloads use HttpOnly cookie
-let inMemoryCustomerSessionToken: string | null = null;
+// Keep Premium entitlement session token strictly in memory (never localStorage); persistent reloads use HttpOnly cookie
+let inMemoryPremiumSessionToken: string | null = null;
 
-export function setCustomerMemoryToken(token: string | null): void {
-  inMemoryCustomerSessionToken = token;
+export function setPremiumMemoryToken(token: string | null): void {
+  inMemoryPremiumSessionToken = token;
 }
 
-export function getCustomerMemoryToken(): string | null {
-  return inMemoryCustomerSessionToken;
+export function getPremiumMemoryToken(): string | null {
+  return inMemoryPremiumSessionToken;
 }
+
+const WORKSPACE_DEVICE_ID_KEY = 'wcp_workspace_device_id';
 
 /**
- * Builds reverse-proxy-safe customer authentication headers for protected calculation endpoints.
- * Uses X-Customer-Token (plus HttpOnly cookie via credentials: 'include') rather than
- * Authorization: Bearer so Google Cloud Run / AI Studio proxies never intercept the request.
+ * Anonymous client workspace identifier used solely to scope locally-saved window cutting lists
+ * without requiring registration or login. Never used for authentication or Premium entitlement.
  */
-export function buildCustomerCalcHeaders(includeJson = true): Record<string, string> {
+export function getWorkspaceDeviceId(): string {
+  try {
+    let existing = localStorage.getItem(WORKSPACE_DEVICE_ID_KEY);
+    if (existing && existing.length >= 8) return existing;
+    existing = 'wcp_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10);
+    localStorage.setItem(WORKSPACE_DEVICE_ID_KEY, existing);
+    return existing;
+  } catch {
+    return 'wcp_guest_workspace';
+  }
+}
+
+export function buildPublicCalcHeaders(includeJson = true): Record<string, string> {
   const headers: Record<string, string> = {
     'X-Requested-With': 'XMLHttpRequest',
     Accept: 'application/json',
   };
   if (includeJson) {
     headers['Content-Type'] = 'application/json';
-  }
-  if (inMemoryCustomerSessionToken) {
-    headers['X-Customer-Token'] = inMemoryCustomerSessionToken;
   }
   return headers;
 }
@@ -1219,26 +1229,17 @@ export async function calculatePrice(input: CalculationInput): Promise<Calculati
   const res = await fetchWithRetry('/api/calculate', {
     method: 'POST',
     credentials: 'include',
-    headers: buildCustomerCalcHeaders(true),
+    headers: buildPublicCalcHeaders(true),
     body: JSON.stringify(input),
   }, 2, 300);
   if (!res.ok) {
     const errPayload = await res.json().catch(() => ({}));
-    const err = new Error(
-      errPayload?.error ||
-        (res.status === 401
-          ? 'Please login with your mobile number to view your calculation results.'
-          : 'Calculation failed')
-    ) as Error & { status?: number; code?: string; errorCode?: string };
+    const err = new Error(errPayload?.error || 'Calculation failed') as Error & {
+      status?: number;
+      errorCode?: string;
+    };
     err.status = res.status;
     err.errorCode = errPayload?.errorCode;
-    if (
-      res.status === 401 ||
-      errPayload?.errorCode === 'CUSTOMER_AUTH_REQUIRED' ||
-      errPayload?.errorCode === 'CUSTOMER_SESSION_EXPIRED'
-    ) {
-      err.code = 'CUSTOMER_AUTH_REQUIRED';
-    }
     throw err;
   }
   return res.json();
@@ -4264,7 +4265,7 @@ export async function detectWoodFromImage(
         response = await fetch(endpoint, {
           method: 'POST',
           credentials: 'include',
-          headers: buildCustomerCalcHeaders(false),
+          headers: buildPublicCalcHeaders(false),
           body: data,
           signal: combinedSignal,
         });
@@ -4272,7 +4273,7 @@ export async function detectWoodFromImage(
         response = await fetch(endpoint, {
           method: 'POST',
           credentials: 'include',
-          headers: buildCustomerCalcHeaders(true),
+          headers: buildPublicCalcHeaders(true),
           body: JSON.stringify(data),
           signal: combinedSignal,
         });
@@ -4303,20 +4304,9 @@ export async function detectWoodFromImage(
         } catch {
           // ignore parsing error
         }
-        const err = new Error(
-          response.status === 401
-            ? errMessage || 'Please login with your mobile number to view your calculation results.'
-            : errMessage
-        ) as Error & { status?: number; code?: string; errorCode?: string };
+        const err = new Error(errMessage) as Error & { status?: number; errorCode?: string };
         err.status = response.status;
         err.errorCode = errCode;
-        if (
-          response.status === 401 ||
-          errCode === 'CUSTOMER_AUTH_REQUIRED' ||
-          errCode === 'CUSTOMER_SESSION_EXPIRED'
-        ) {
-          err.code = 'CUSTOMER_AUTH_REQUIRED';
-        }
         throw err;
       }
 
@@ -4336,10 +4326,6 @@ export async function detectWoodFromImage(
 
       if (err.name === 'AbortError') {
         throw new Error('Analysis request timed out (Server response delay). Kripya dobara Retry karein.');
-      }
-
-      if (err?.code === 'CUSTOMER_AUTH_REQUIRED' || err?.status === 401) {
-        throw err;
       }
 
       // If it's not a 404, don't repeat the identical request
@@ -4838,26 +4824,17 @@ export async function calculateChaukhatApi(data: {
   const res = await apiFetch('/api/chaukhat/calculate', {
     method: 'POST',
     credentials: 'include',
-    headers: buildCustomerCalcHeaders(true),
+    headers: buildPublicCalcHeaders(true),
     body: JSON.stringify(data),
   });
   if (!res.ok) {
     const errPayload = await res.json().catch(() => ({}));
-    const err = new Error(
-      errPayload?.error ||
-        (res.status === 401
-          ? 'Please login with your mobile number to view your calculation results.'
-          : 'Failed to calculate Chaukhat price')
-    ) as Error & { status?: number; code?: string; errorCode?: string };
+    const err = new Error(errPayload?.error || 'Failed to calculate Chaukhat price') as Error & {
+      status?: number;
+      errorCode?: string;
+    };
     err.status = res.status;
     err.errorCode = errPayload?.errorCode;
-    if (
-      res.status === 401 ||
-      errPayload?.errorCode === 'CUSTOMER_AUTH_REQUIRED' ||
-      errPayload?.errorCode === 'CUSTOMER_SESSION_EXPIRED'
-    ) {
-      err.code = 'CUSTOMER_AUTH_REQUIRED';
-    }
     throw err;
   }
   return await res.json();

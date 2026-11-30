@@ -126,13 +126,6 @@ export const AIWoodDetector: React.FC<AIWoodDetectorProps> = ({
   const [scanStepIndex, setScanStepIndex] = useState<number>(0);
   const [result, setResult] = useState<AIWoodAnalysisResult | null>(null);
   const [error, setError] = useState<string | null>(null);
-
-  // Immediately clear displayed AI wood analysis results upon customer logout
-  useEffect(() => {
-    if (!currentCustomer) {
-      setResult(null);
-    }
-  }, [currentCustomer]);
   const [showComparisonGuide, setShowComparisonGuide] = useState<boolean>(false);
   const [selectedGuideSpecies, setSelectedGuideSpecies] = useState<string>('Sagwan (Teak)');
   const [guideProfiles, setGuideProfiles] = useState<Record<string, any>>({});
@@ -325,13 +318,6 @@ export const AIWoodDetector: React.FC<AIWoodDetectorProps> = ({
       }, 650);
     } catch (err: any) {
       clearInterval(interval);
-      if (err?.code === 'CUSTOMER_AUTH_REQUIRED' || err?.status === 401) {
-        setResult(null);
-        if (onRequireCalculationLogin) {
-          onRequireCalculationLogin(() => executeWoodAnalysis());
-          return;
-        }
-      }
       setError(
         err.message ||
           'Lakdi pehchanne mein samasya aayi. Kripya thodi der baad ya kisi doosri saaf photo ke sath prayas karein.'
@@ -341,18 +327,12 @@ export const AIWoodDetector: React.FC<AIWoodDetectorProps> = ({
     }
   };
 
-  // Trigger analysis (enforces mandatory mobile OTP login before displaying results)
+  // Trigger analysis directly without requiring OTP login
   const handleStartAnalysis = async () => {
     if (analyzing) return;
 
     if (!hasAnyPhoto) {
       setError('Kripya kam se kam ek darwaze ya lakdi ki photo upload karein.');
-      return;
-    }
-
-    if (!currentCustomer && onRequireCalculationLogin) {
-      setError(null);
-      onRequireCalculationLogin(() => executeWoodAnalysis());
       return;
     }
 
@@ -787,11 +767,7 @@ export const AIWoodDetector: React.FC<AIWoodDetectorProps> = ({
                 disabled={analyzing || !hasAnyPhoto}
                 className="py-3 px-6 rounded-xl bg-[#C89211] hover:bg-[#b07d08] text-white font-bold text-xs sm:text-base flex items-center justify-center gap-2 shadow-sm transition-all active:scale-95 flex-1 sm:flex-none disabled:opacity-50 cursor-pointer"
               >
-                {!currentCustomer ? (
-                  <Lock className="w-4 h-4 sm:w-5 sm:h-5 text-white" />
-                ) : (
-                  <Sparkles className="w-4 h-4 sm:w-5 sm:h-5 text-white" />
-                )}
+                <Sparkles className="w-4 h-4 sm:w-5 sm:h-5 text-white" />
                 <span>{analyzing ? 'Scanning Grain & Pores...' : `Analyze Wood (${SCAN_COST_CREDITS} Credits)`}</span>
               </button>
             </div>
@@ -885,8 +861,8 @@ export const AIWoodDetector: React.FC<AIWoodDetectorProps> = ({
           )}
         </div>
 
-        {/* COMPREHENSIVE HONEST RESULT DISPLAY (Strictly requires authenticated customer) */}
-        {currentCustomer && result && (
+        {/* COMPREHENSIVE HONEST RESULT DISPLAY */}
+        {result && (
           <div
             id="wood-analysis-result"
             className="bg-white border border-[#E5E5E5] rounded-3xl p-6 sm:p-8 shadow-sm space-y-6 animate-fade-in relative overflow-hidden"

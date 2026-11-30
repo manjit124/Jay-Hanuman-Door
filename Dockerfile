@@ -7,16 +7,18 @@ WORKDIR /app
 COPY package.json package-lock.json* ./
 RUN npm ci --no-audit --no-fund || npm install --no-audit --no-fund
 
-# Copy source and compile dist/index.html + dist/server.cjs (includes OTP & APITXT routes)
+# Copy source and compile dist/index.html + dist/server.cjs (Razorpay Premium + Google Play Billing, OTP-free)
 COPY . .
 RUN mkdir -p data server/data public \
   && npm run build \
   && test -s dist/server.cjs \
   && test -s dist/index.html \
-  && grep -q '/api/customer-auth/provider-status' dist/server.cjs \
-  && grep -q '/api/customer-auth/send-otp' dist/server.cjs \
-  && grep -q '/api/customer-auth/verify-otp' dist/server.cjs \
-  && grep -q 'https://apitxt.com/api/sendOTP' dist/server.cjs \
+  && grep -q '/api/premium/plans' dist/server.cjs \
+  && grep -q '/api/premium/razorpay/create-order' dist/server.cjs \
+  && grep -q '/api/premium/razorpay/verify' dist/server.cjs \
+  && grep -q '/api/premium/razorpay/webhook' dist/server.cjs \
+  && grep -q '/api/premium/restore' dist/server.cjs \
+  && ! grep -q '/api/customer-auth/send-otp' dist/server.cjs \
   && ! grep -q 'require("vite")' dist/server.cjs \
   && rm -rf data/backups server/data/backups
 
