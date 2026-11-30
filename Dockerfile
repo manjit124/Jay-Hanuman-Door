@@ -18,6 +18,11 @@ RUN mkdir -p data server/data public \
   && grep -q '/api/premium/razorpay/verify' dist/server.cjs \
   && grep -q '/api/premium/razorpay/webhook' dist/server.cjs \
   && grep -q '/api/premium/restore' dist/server.cjs \
+  && grep -q '/api/sliding-window/auth/guest' dist/server.cjs \
+  && grep -q '/api/sliding-window/scan-notebook' dist/server.cjs \
+  && grep -q '/api/window-systems' dist/server.cjs \
+  && grep -q 'X-Fabricator-Token' dist/server.cjs \
+  && grep -q 'X-Device-Id' dist/server.cjs \
   && ! grep -q '/api/customer-auth/send-otp' dist/server.cjs \
   && ! grep -q 'require("vite")' dist/server.cjs \
   && rm -rf data/backups server/data/backups

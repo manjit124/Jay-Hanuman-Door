@@ -80,9 +80,10 @@ export async function fetchPublicWindowSystems(): Promise<{
 }
 
 export async function fetchSavedWindowSystemCalcs(): Promise<SavedWindowSystemCalculation[]> {
-  const res = await fetch(resolveUrl('/api/window-systems/saved'), {
+  const url = resolveUrl('/api/window-systems/saved');
+  const res = await fetch(url, {
     method: 'GET',
-    credentials: 'include',
+    credentials: url.startsWith('/') ? 'include' : 'omit',
     headers: workspaceHeaders(false),
   });
   const data = await parseJsonSafe(res);
@@ -97,9 +98,10 @@ export async function saveWindowSystemCalculation(payload: {
   customerName: string;
   result: WindowSystemCalculationResult;
 }): Promise<SavedWindowSystemCalculation> {
-  const res = await fetch(resolveUrl('/api/window-systems/saved'), {
+  const url = resolveUrl('/api/window-systems/saved');
+  const res = await fetch(url, {
     method: 'POST',
-    credentials: 'include',
+    credentials: url.startsWith('/') ? 'include' : 'omit',
     headers: workspaceHeaders(true),
     body: JSON.stringify(payload),
   });
@@ -111,9 +113,10 @@ export async function saveWindowSystemCalculation(payload: {
 }
 
 export async function deleteSavedWindowSystemCalc(id: string): Promise<void> {
-  const res = await fetch(resolveUrl(`/api/window-systems/saved/${encodeURIComponent(id)}`), {
+  const url = resolveUrl(`/api/window-systems/saved/${encodeURIComponent(id)}`);
+  const res = await fetch(url, {
     method: 'DELETE',
-    credentials: 'include',
+    credentials: url.startsWith('/') ? 'include' : 'omit',
     headers: workspaceHeaders(false),
   });
   const data = await parseJsonSafe(res);

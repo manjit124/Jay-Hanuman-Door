@@ -202,7 +202,7 @@ app.use((req, res, next) => {
   );
   res.setHeader(
     'Access-Control-Allow-Headers',
-    'Origin, X-Requested-With, Content-Type, Accept, Authorization, Cache-Control, x-admin-token, X-Admin-Token, x-fabricator-token, X-Fabricator-Token, x-premium-token, X-Premium-Token, x-razorpay-signature, X-Razorpay-Signature, x-razorpay-event-id'
+    'Origin, X-Requested-With, Content-Type, Accept, Authorization, Cache-Control, x-admin-token, X-Admin-Token, x-fabricator-token, X-Fabricator-Token, x-premium-token, X-Premium-Token, x-device-id, X-Device-Id, x-razorpay-signature, X-Razorpay-Signature, x-razorpay-event-id'
   );
   res.setHeader('Access-Control-Max-Age', '86400');
   res.setHeader('Permissions-Policy', 'camera=*, microphone=*');
@@ -256,6 +256,7 @@ app.get(
       envAppUrl &&
       envAppUrl !== 'MY_APP_URL' &&
       !envAppUrl.includes('ais-dev-') &&
+      !envAppUrl.includes('ais-pre-') &&
       !envAppUrl.includes('768916382182');
     const prodUrl = isSafeProdUrl ? envAppUrl : VERIFIED_PRODUCTION_API_URL;
     const registeredRoutes = getRegisteredRoutes(app);

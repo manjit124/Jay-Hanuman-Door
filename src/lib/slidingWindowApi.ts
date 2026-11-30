@@ -56,7 +56,10 @@ export function setFabricatorToken(token: string | null): void {
   inMemoryFabricatorToken = token;
 }
 
-function buildAuthHeaders(includeJsonContentType = true): Record<string, string> {
+function buildAuthHeaders(
+  includeJsonContentType = true,
+  skipAuthHeaders = false
+): Record<string, string> {
   const headers: Record<string, string> = {
     Accept: 'application/json',
     'X-Requested-With': 'XMLHttpRequest',
@@ -64,15 +67,17 @@ function buildAuthHeaders(includeJsonContentType = true): Record<string, string>
   if (includeJsonContentType) {
     headers['Content-Type'] = 'application/json';
   }
-  const fabToken = inMemoryFabricatorToken;
-  const adminToken = getAdminToken();
-  // IMPORTANT: Send custom X-Fabricator-Token / X-Admin-Token headers instead of
-  // standard "Authorization: Bearer ..." so Google Cloud Run / AI Studio's reverse proxy
-  // never misinterprets our app session token as a Google OIDC token.
-  if (fabToken) {
-    headers['X-Fabricator-Token'] = fabToken;
-  } else if (adminToken) {
-    headers['X-Admin-Token'] = adminToken;
+  if (!skipAuthHeaders) {
+    const fabToken = inMemoryFabricatorToken;
+    const adminToken = getAdminToken();
+    // IMPORTANT: Send custom X-Fabricator-Token / X-Admin-Token headers instead of
+    // standard "Authorization: Bearer ..." so Google Cloud Run / AI Studio's reverse proxy
+    // never misinterprets our app session token as a Google OIDC token.
+    if (fabToken) {
+      headers['X-Fabricator-Token'] = fabToken;
+    } else if (adminToken) {
+      headers['X-Admin-Token'] = adminToken;
+    }
   }
   return headers;
 }
@@ -114,7 +119,7 @@ function formatSlidingApiError(status: number, parsed: any, path: string): strin
 async function swFetch<T>(
   path: string,
   init: RequestInit = {},
-  options?: { timeoutMs?: number }
+  options?: { timeoutMs?: number; skipAuthHeaders?: boolean }
 ): Promise<T> {
   const isFormData = typeof FormData !== 'undefined' && init.body instanceof FormData;
   const timeoutMs = options?.timeoutMs ?? (isFormData ? 65000 : 25000);
@@ -126,11 +131,11 @@ async function swFetch<T>(
   let res: Response;
   try {
     res = await fetch(resolvedUrl, {
-      credentials: 'include',
+      credentials: isSameOrigin ? 'include' : 'omit',
       ...init,
       signal: init.signal || controller.signal,
       headers: {
-        ...buildAuthHeaders(!isFormData),
+        ...buildAuthHeaders(!isFormData, Boolean(options?.skipAuthHeaders)),
         ...(init.headers || {}),
       },
     });
@@ -141,6 +146,11 @@ async function swFetch<T>(
         `Request timed out after ${Math.round(timeoutMs / 1000)}s while connecting to the scanner service. Check your internet connection and try again.`
       );
     }
+    console.error('[SlidingWindowAPI] Fetch network/CORS error:', {
+      requestedUrl: resolvedUrl,
+      method: init.method || 'GET',
+      message: err?.message || String(err),
+    });
     throw new Error(
       err?.message && !String(err.message).toLowerCase().includes('failed to fetch')
         ? err.message
@@ -246,7 +256,11 @@ export async function initOrLoadSlidingWorkspace(): Promise<SlidingWindowWorkspa
       identity: FabricatorIdentity;
       profiles: FabricationProfile[];
       settings: SlidingWindowUserSettings;
-    }>('/api/sliding-window/auth/guest', { method: 'POST', body: '{}' });
+    }>(
+      '/api/sliding-window/auth/guest',
+      { method: 'POST', body: '{}' },
+      { skipAuthHeaders: true }
+    );
     inMemoryFabricatorToken = guest.token;
     return {
       identity: guest.identity,
@@ -269,7 +283,11 @@ export async function initOrLoadSlidingWorkspace(): Promise<SlidingWindowWorkspa
       identity: FabricatorIdentity;
       profiles: FabricationProfile[];
       settings: SlidingWindowUserSettings;
-    }>('/api/sliding-window/auth/guest', { method: 'POST', body: '{}' });
+    }>(
+      '/api/sliding-window/auth/guest',
+      { method: 'POST', body: '{}' },
+      { skipAuthHeaders: true }
+    );
     inMemoryFabricatorToken = guest.token;
     return {
       identity: guest.identity,

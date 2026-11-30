@@ -318,15 +318,25 @@ export const DEFAULT_SETTINGS: BusinessSettings = {
  */
 export const PRODUCTION_API_BASE_URL = 'https://door-price-calculator-door-catalog-322201013200.asia-southeast1.run.app';
 
-// Self-healing purge: Immediately clear any obsolete ais-dev or non-existent URLs from localStorage on module load
+function isBlockedStaleApiUrl(url: string): boolean {
+  const lower = (url || '').toLowerCase();
+  return (
+    lower.includes('ais-dev-') ||
+    lower.includes('ais-pre-') ||
+    lower.includes('768916382182') ||
+    lower.includes('jaihanumandoor.com')
+  );
+}
+
+// Self-healing purge: Immediately clear any obsolete ais-dev/ais-pre or non-existent URLs from localStorage on module load
 if (typeof window !== 'undefined') {
   try {
     const storedCustom = localStorage.getItem(CUSTOM_API_URL_KEY);
-    if (storedCustom && (storedCustom.includes('ais-dev-') || storedCustom.includes('768916382182') || storedCustom.includes('jaihanumandoor.com'))) {
+    if (storedCustom && isBlockedStaleApiUrl(storedCustom)) {
       localStorage.removeItem(CUSTOM_API_URL_KEY);
     }
     const storedCached = localStorage.getItem(CACHED_PROD_URL_KEY);
-    if (storedCached && (storedCached.includes('ais-dev-') || storedCached.includes('768916382182') || storedCached.includes('jaihanumandoor.com'))) {
+    if (storedCached && isBlockedStaleApiUrl(storedCached)) {
       localStorage.removeItem(CACHED_PROD_URL_KEY);
     }
     // Safe branding cache refresh: clear only cached catalog settings once per brand asset version
@@ -362,12 +372,8 @@ export function getCustomApiBaseUrl(): string {
       const custom = localStorage.getItem(CUSTOM_API_URL_KEY);
       if (custom && custom.trim()) {
         const clean = custom.trim().replace(/\/$/, '');
-        // Discard non-existent domain, obsolete dev URLs, or mismatched ephemeral container URLs
-        if (
-          clean.includes('jaihanumandoor.com') ||
-          clean.includes('ais-dev-') ||
-          clean.includes('768916382182')
-        ) {
+        // Discard non-existent domain, obsolete dev/preview URLs, or mismatched ephemeral container URLs
+        if (isBlockedStaleApiUrl(clean)) {
           localStorage.removeItem(CUSTOM_API_URL_KEY);
           return '';
         }
@@ -396,12 +402,7 @@ export function setCustomApiBaseUrl(url: string): void {
   if (typeof window !== 'undefined') {
     try {
       const clean = (url || '').trim().replace(/\/$/, '');
-      if (
-        clean &&
-        !clean.includes('jaihanumandoor.com') &&
-        !clean.includes('ais-dev-') &&
-        !clean.includes('768916382182')
-      ) {
+      if (clean && !isBlockedStaleApiUrl(clean)) {
         localStorage.setItem(CUSTOM_API_URL_KEY, clean);
       } else {
         localStorage.removeItem(CUSTOM_API_URL_KEY);
@@ -420,11 +421,7 @@ export function getCachedProductionApiUrl(): string {
       const cached = localStorage.getItem(CACHED_PROD_URL_KEY);
       if (cached && cached.trim()) {
         const clean = cached.trim().replace(/\/$/, '');
-        if (
-          clean.includes('jaihanumandoor.com') ||
-          clean.includes('ais-dev-') ||
-          clean.includes('768916382182')
-        ) {
+        if (isBlockedStaleApiUrl(clean)) {
           localStorage.removeItem(CACHED_PROD_URL_KEY);
           return '';
         }
@@ -442,12 +439,7 @@ export function setCachedProductionApiUrl(url: string): void {
   if (typeof window !== 'undefined') {
     try {
       const clean = (url || '').trim().replace(/\/$/, '');
-      if (
-        clean &&
-        !clean.includes('jaihanumandoor.com') &&
-        !clean.includes('ais-dev-') &&
-        !clean.includes('768916382182')
-      ) {
+      if (clean && !isBlockedStaleApiUrl(clean)) {
         localStorage.setItem(CACHED_PROD_URL_KEY, clean);
       } else {
         localStorage.removeItem(CACHED_PROD_URL_KEY);
@@ -495,23 +487,17 @@ export function getApiBaseUrl(): string {
   }
 
   const custom = getCustomApiBaseUrl();
-  if (custom && !custom.includes('ais-dev-') && !custom.includes('768916382182')) {
+  if (custom && !isBlockedStaleApiUrl(custom)) {
     return custom;
   }
 
   const envUrl = (import.meta as any).env?.VITE_API_BASE_URL || (import.meta as any).env?.VITE_APP_URL;
-  if (
-    typeof envUrl === 'string' &&
-    envUrl.trim() &&
-    !envUrl.includes('jaihanumandoor.com') &&
-    !envUrl.includes('ais-dev-') &&
-    !envUrl.includes('768916382182')
-  ) {
+  if (typeof envUrl === 'string' && envUrl.trim() && !isBlockedStaleApiUrl(envUrl)) {
     return envUrl.trim().replace(/\/$/, '');
   }
 
   const cachedProd = getCachedProductionApiUrl();
-  if (cachedProd && !cachedProd.includes('ais-dev-') && !cachedProd.includes('768916382182')) {
+  if (cachedProd && !isBlockedStaleApiUrl(cachedProd)) {
     return cachedProd;
   }
 

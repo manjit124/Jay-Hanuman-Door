@@ -119,4 +119,33 @@ jobs:
             echo "::error::Expected HTTP 200 from /api/monetization/config, got HTTP $MON_CODE"
             exit 1
           fi
-          echo "Production Cloud Run revision, /api/health, /api/premium/plans, and /api/monetization/config verified!"
+
+          echo "Checking /api/window-systems..."
+          WS_CODE="$(curl -sS -o /tmp/window-systems.json -w '%{http_code}' "$SERVICE_URL/api/window-systems")"
+          if [ "$WS_CODE" != "200" ]; then
+            echo "::error::Expected HTTP 200 from /api/window-systems, got HTTP $WS_CODE"
+            exit 1
+          fi
+
+          echo "Checking /api/sliding-window/auth/guest..."
+          SW_CODE="$(curl -sS -X POST -H "Content-Type: application/json" -d '{}' -o /tmp/sw-guest.json -w '%{http_code}' "$SERVICE_URL/api/sliding-window/auth/guest")"
+          if [ "$SW_CODE" != "200" ]; then
+            echo "::error::Expected HTTP 200 from /api/sliding-window/auth/guest, got HTTP $SW_CODE"
+            exit 1
+          fi
+
+          echo "Checking CORS preflight headers for Android WebView (Origin: https://localhost)..."
+          CORS_HEADERS="$(curl -sS -D - -o /dev/null -X OPTIONS \
+            -H "Origin: https://localhost" \
+            -H "Access-Control-Request-Method: POST" \
+            -H "Access-Control-Request-Headers: content-type,x-fabricator-token,x-device-id" \
+            "$SERVICE_URL/api/sliding-window/scan-notebook")"
+          echo "$CORS_HEADERS" | grep -iq 'x-fabricator-token' || {
+            echo "::error::CORS preflight missing X-Fabricator-Token header"
+            exit 1
+          }
+          echo "$CORS_HEADERS" | grep -iq 'x-device-id' || {
+            echo "::error::CORS preflight missing X-Device-Id header"
+            exit 1
+          }
+          echo "Production Cloud Run revision, /api/health, /api/premium/plans, /api/monetization/config, /api/window-systems, /api/sliding-window/*, and CORS headers verified!"
