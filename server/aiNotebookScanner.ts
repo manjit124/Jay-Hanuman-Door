@@ -1,4 +1,4 @@
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import type {
   NotebookExtractedRow,
   NotebookScanConfidence,
@@ -437,7 +437,18 @@ Return valid JSON matching the schema.`;
     const maxAttempts = model === PRIMARY_MODEL ? 2 : 1;
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       let timer: ReturnType<typeof setTimeout> | undefined;
+      const attemptStart = Date.now();
       try {
+        const modelConfig: Record<string, unknown> = {
+          systemInstruction: NOTEBOOK_SCAN_SYSTEM_INSTRUCTION,
+          responseMimeType: 'application/json',
+          responseSchema: NOTEBOOK_RESPONSE_SCHEMA,
+        };
+        // Use ThinkingLevel.LOW on gemini-4-hydrogen to prevent multi-dozen-second thinking timeouts on mobile OCR
+        if (model === 'gemini-4-hydrogen') {
+          modelConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+        }
+
         const generatePromise = ai.models.generateContent({
           model,
           contents: [
@@ -454,14 +465,10 @@ Return valid JSON matching the schema.`;
               ],
             },
           ],
-          config: {
-            systemInstruction: NOTEBOOK_SCAN_SYSTEM_INSTRUCTION,
-            responseMimeType: 'application/json',
-            responseSchema: NOTEBOOK_RESPONSE_SCHEMA,
-          },
+          config: modelConfig,
         });
 
-        const timeoutMs = model === 'gemini-3.1-flash-lite' ? 35000 : 45000;
+        const timeoutMs = model === 'gemini-4-hydrogen' ? 35000 : 30000;
         const timeoutPromise = new Promise<never>((_, reject) => {
           timer = setTimeout(() => {
             reject(new Error(`Model ${model} timed out after ${Math.round(timeoutMs / 1000)}s`));
@@ -484,6 +491,9 @@ Return valid JSON matching the schema.`;
         const status = Number(err?.status || err?.statusCode || 0);
         const msg = String(err?.message || '');
         const lowerMsg = msg.toLowerCase();
+        console.warn(
+          `[NotebookScanner] Model ${model} attempt ${attempt} failed in ${Date.now() - attemptStart}ms (status=${status || 'n/a'}): ${msg.slice(0, 220)}`
+        );
 
         // If authentication / invalid key, fail fast with HTTP 500 JSON (never 502/503/504/403)
         if (status === 401 || status === 403) {

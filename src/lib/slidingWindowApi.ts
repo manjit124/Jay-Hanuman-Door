@@ -9,7 +9,7 @@ import type {
   SlidingWindowUserSettings,
   WindowMeasurementUnit,
 } from '../types.ts';
-import { getAdminToken, resolveApiUrl } from './api.ts';
+import { getAdminToken, getWorkspaceDeviceId, resolveApiUrl } from './api.ts';
 
 export interface FabricatorIdentity {
   ownerId: string;
@@ -66,6 +66,10 @@ function buildAuthHeaders(
   };
   if (includeJsonContentType) {
     headers['Content-Type'] = 'application/json';
+  }
+  const deviceId = getWorkspaceDeviceId();
+  if (deviceId) {
+    headers['X-Device-Id'] = deviceId;
   }
   if (!skipAuthHeaders) {
     const fabToken = inMemoryFabricatorToken;
@@ -249,6 +253,9 @@ async function swFetch<T>(
 }
 
 export async function initOrLoadSlidingWorkspace(): Promise<SlidingWindowWorkspacePayload> {
+  const deviceId = getWorkspaceDeviceId();
+  const guestPayload = JSON.stringify(deviceId ? { deviceId } : {});
+
   if (!inMemoryFabricatorToken && !getAdminToken()) {
     const guest = await swFetch<{
       success: true;
@@ -256,9 +263,10 @@ export async function initOrLoadSlidingWorkspace(): Promise<SlidingWindowWorkspa
       identity: FabricatorIdentity;
       profiles: FabricationProfile[];
       settings: SlidingWindowUserSettings;
+      projects?: SlidingWindowProject[];
     }>(
       '/api/sliding-window/auth/guest',
-      { method: 'POST', body: '{}' },
+      { method: 'POST', body: guestPayload },
       { skipAuthHeaders: true }
     );
     inMemoryFabricatorToken = guest.token;
@@ -266,7 +274,7 @@ export async function initOrLoadSlidingWorkspace(): Promise<SlidingWindowWorkspa
       identity: guest.identity,
       profiles: guest.profiles,
       settings: guest.settings,
-      projects: [],
+      projects: Array.isArray(guest.projects) ? guest.projects : [],
     };
   }
 
@@ -283,9 +291,10 @@ export async function initOrLoadSlidingWorkspace(): Promise<SlidingWindowWorkspa
       identity: FabricatorIdentity;
       profiles: FabricationProfile[];
       settings: SlidingWindowUserSettings;
+      projects?: SlidingWindowProject[];
     }>(
       '/api/sliding-window/auth/guest',
-      { method: 'POST', body: '{}' },
+      { method: 'POST', body: guestPayload },
       { skipAuthHeaders: true }
     );
     inMemoryFabricatorToken = guest.token;
@@ -293,7 +302,7 @@ export async function initOrLoadSlidingWorkspace(): Promise<SlidingWindowWorkspa
       identity: guest.identity,
       profiles: guest.profiles,
       settings: guest.settings,
-      projects: [],
+      projects: Array.isArray(guest.projects) ? guest.projects : [],
     };
   }
 }
@@ -424,14 +433,33 @@ export async function saveSlidingWindowProjectApi(payload: {
   windows: SlidingWindowInput[];
   notebookScan?: NotebookScanProjectRecord;
 }): Promise<SlidingWindowProject> {
-  const res = await swFetch<{ success: true; project: SlidingWindowProject }>('/api/sliding-window/projects', {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  });
-  return res.project;
+  if (!inMemoryFabricatorToken && !getAdminToken()) {
+    await initOrLoadSlidingWorkspace().catch(() => {});
+  }
+  try {
+    const res = await swFetch<{ success: true; project: SlidingWindowProject }>('/api/sliding-window/projects', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    return res.project;
+  } catch (err: any) {
+    if (err?.errorCode === 'FABRICATOR_AUTH_REQUIRED') {
+      inMemoryFabricatorToken = null;
+      await initOrLoadSlidingWorkspace();
+      const retry = await swFetch<{ success: true; project: SlidingWindowProject }>('/api/sliding-window/projects', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      return retry.project;
+    }
+    throw err;
+  }
 }
 
 export async function deleteSlidingWindowProjectApi(id: string): Promise<void> {
+  if (!inMemoryFabricatorToken && !getAdminToken()) {
+    await initOrLoadSlidingWorkspace().catch(() => {});
+  }
   await swFetch<{ success: true }>(`/api/sliding-window/projects/${encodeURIComponent(id)}`, {
     method: 'DELETE',
   });
@@ -440,14 +468,33 @@ export async function deleteSlidingWindowProjectApi(id: string): Promise<void> {
 export async function calculateSlidingWindowsServerApi(
   windows: SlidingWindowInput[]
 ): Promise<SlidingWindowCalculationResult[]> {
-  const res = await swFetch<{ success: true; results: SlidingWindowCalculationResult[] }>(
-    '/api/sliding-window/calculate',
-    {
-      method: 'POST',
-      body: JSON.stringify({ windows }),
+  if (!inMemoryFabricatorToken && !getAdminToken()) {
+    await initOrLoadSlidingWorkspace().catch(() => {});
+  }
+  try {
+    const res = await swFetch<{ success: true; results: SlidingWindowCalculationResult[] }>(
+      '/api/sliding-window/calculate',
+      {
+        method: 'POST',
+        body: JSON.stringify({ windows }),
+      }
+    );
+    return res.results;
+  } catch (err: any) {
+    if (err?.errorCode === 'FABRICATOR_AUTH_REQUIRED') {
+      inMemoryFabricatorToken = null;
+      await initOrLoadSlidingWorkspace();
+      const retry = await swFetch<{ success: true; results: SlidingWindowCalculationResult[] }>(
+        '/api/sliding-window/calculate',
+        {
+          method: 'POST',
+          body: JSON.stringify({ windows }),
+        }
+      );
+      return retry.results;
     }
-  );
-  return res.results;
+    throw err;
+  }
 }
 
 function buildNotebookFormData(

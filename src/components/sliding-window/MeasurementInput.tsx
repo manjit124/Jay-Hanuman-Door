@@ -67,6 +67,10 @@ export const MeasurementInput: React.FC<MeasurementInputProps> = ({
     const parsed = parseMeasurementInput(next);
     if (parsed !== null && parsed >= 0) {
       onValueChange(parsed);
+    } else {
+      // Propagate invalid syntax immediately so Calculate reports a validation error
+      // instead of silently computing with the previous stale value.
+      onValueChange(allowEmpty ? null : Number.NaN);
     }
   };
 
@@ -85,7 +89,8 @@ export const MeasurementInput: React.FC<MeasurementInputProps> = ({
         setText('0');
         onValueChange(0);
       } else {
-        setText(formatInitialText(value, unit, allowZero));
+        setText('');
+        onValueChange(0);
       }
       return;
     }
@@ -95,7 +100,7 @@ export const MeasurementInput: React.FC<MeasurementInputProps> = ({
       onValueChange(parsed);
       setText(formatInitialText(parsed, unit, allowZero || parsed === 0));
     } else {
-      setText(formatInitialText(value, unit, allowZero));
+      onValueChange(allowEmpty ? null : Number.NaN);
     }
   };
 
@@ -112,7 +117,7 @@ export const MeasurementInput: React.FC<MeasurementInputProps> = ({
     <div className="w-full">
       <input
         type="text"
-        inputMode="decimal"
+        inputMode={unit === 'inch' ? 'text' : 'decimal'}
         value={text}
         placeholder={placeholder}
         aria-label={ariaLabel}

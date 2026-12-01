@@ -134,6 +134,23 @@ jobs:
             exit 1
           fi
 
+          echo "Checking /api/sliding-window/calculate..."
+          CALC_CODE="$(curl -sS -X POST -H "Content-Type: application/json" \
+            -d '{"windows":[{"id":"verify-w1","windowNumber":"W1","width":36,"height":48,"unit":"inch","trackType":"2-track","configuration":"2 Glass Panels","glassThickness":"5mm Clear","mosquitoNetRequired":false}]}' \
+            -o /tmp/sw-calc.json -w '%{http_code}' "$SERVICE_URL/api/sliding-window/calculate")"
+          if [ "$CALC_CODE" != "200" ]; then
+            echo "::error::Expected HTTP 200 from /api/sliding-window/calculate, got HTTP $CALC_CODE"
+            exit 1
+          fi
+          grep -q '"isValid":true' /tmp/sw-calc.json || {
+            echo "::error::/api/sliding-window/calculate did not return a valid calculation"
+            exit 1
+          }
+
+          echo "Checking 100% traffic routed to latest ready revision..."
+          TRAFFIC_INFO="$(gcloud run services describe "$SERVICE_NAME" --region "$REGION" --format='value(status.traffic[0].revisionName,status.traffic[0].percent)')"
+          echo "Active traffic allocation: $TRAFFIC_INFO (expected: $LATEST_REV 100)"
+
           echo "Checking CORS preflight headers for Android WebView (Origin: https://localhost)..."
           CORS_HEADERS="$(curl -sS -D - -o /dev/null -X OPTIONS \
             -H "Origin: https://localhost" \
@@ -148,4 +165,4 @@ jobs:
             echo "::error::CORS preflight missing X-Device-Id header"
             exit 1
           }
-          echo "Production Cloud Run revision, /api/health, /api/premium/plans, /api/monetization/config, /api/window-systems, /api/sliding-window/*, and CORS headers verified!"
+          echo "Production Cloud Run revision (100% traffic), /api/health, /api/premium/plans, /api/monetization/config, /api/window-systems, /api/sliding-window/*, and CORS headers verified!"

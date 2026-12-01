@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
   Upload,
@@ -217,6 +217,21 @@ export const NotebookPhotoScannerModal: React.FC<NotebookPhotoScannerModalProps>
     () => profiles.filter(p => p.trackType === selectedTrackType),
     [profiles, selectedTrackType]
   );
+
+  useEffect(() => {
+    if (profiles.length === 0) return;
+    const stillValid = profiles.some(p => p.id === selectedProfileId && p.trackType === selectedTrackType);
+    if (stillValid) return;
+    const preferredId = selectedTrackType === '3-track' ? default3TrackProfileId : default2TrackProfileId;
+    const matched =
+      profiles.find(p => p.id === preferredId && p.trackType === selectedTrackType) ||
+      profiles.find(p => p.trackType === selectedTrackType && p.isDefault) ||
+      profiles.find(p => p.trackType === selectedTrackType) ||
+      profiles[0];
+    if (matched) {
+      setSelectedProfileId(matched.id);
+    }
+  }, [profiles, selectedTrackType, selectedProfileId, default2TrackProfileId, default3TrackProfileId]);
 
   // Duplicate Window Number detection (case-insensitive)
   const duplicateWindowKeys = useMemo(() => {
@@ -490,7 +505,9 @@ export const NotebookPhotoScannerModal: React.FC<NotebookPhotoScannerModalProps>
       );
       const firstInput =
         firstNeedsAttention ||
-        tableContainerRef.current.querySelector<HTMLInputElement>('input[type="number"]');
+        tableContainerRef.current.querySelector<HTMLInputElement>(
+          'input[type="text"], input[type="number"]'
+        );
       firstInput?.focus();
     }
   };

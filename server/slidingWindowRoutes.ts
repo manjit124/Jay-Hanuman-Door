@@ -408,11 +408,17 @@ export function registerSlidingWindowRoutes(
     next();
   });
 
+  const sanitizeDeviceWorkspaceId = (raw: unknown): string => {
+    if (typeof raw !== 'string') return '';
+    return raw.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+  };
+
   const resolveIdentity = (req: express.Request): SlidingWindowIdentity | null => {
     const authHeader = req.headers.authorization || '';
     const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
     const fabHeader = typeof req.headers['x-fabricator-token'] === 'string' ? req.headers['x-fabricator-token'].trim() : '';
     const adminHeader = typeof req.headers['x-admin-token'] === 'string' ? req.headers['x-admin-token'].trim() : '';
+    const deviceId = sanitizeDeviceWorkspaceId(req.headers['x-device-id']);
 
     // 1. Check signed Fabricator Workspace token first (supports distinct fabricator users even if admin token exists)
     const fabCandidate = fabHeader || (bearer.startsWith('jhd_fab_') ? bearer : '');
@@ -429,6 +435,15 @@ export function registerSlidingWindowRoutes(
         role: 'admin',
         email: 'shivshahidoors@gmail.com',
         name: 'WindowCut Pro Admin',
+      };
+    }
+
+    // 3. Fallback to persistent device guest workspace (no OTP/login required)
+    if (deviceId) {
+      return {
+        ownerId: `guest:${deviceId}`,
+        role: 'guest',
+        name: 'Workshop Session',
       };
     }
 
@@ -456,17 +471,25 @@ export function registerSlidingWindowRoutes(
   // AUTH: Guest Workspace Session, Fabricator Register, and Fabricator Login
   // --------------------------------------------------------------------------
 
-  app.post('/api/sliding-window/auth/guest', (_req, res) => {
-    const ownerId = `guest:${crypto.randomUUID()}`;
+  app.post('/api/sliding-window/auth/guest', (req, res) => {
+    const deviceId = sanitizeDeviceWorkspaceId(
+      req.body?.deviceId || req.headers['x-device-id']
+    );
+    const ownerId = deviceId ? `guest:${deviceId}` : `guest:${crypto.randomUUID()}`;
     const exp = Date.now() + 30 * 24 * 60 * 60 * 1000; // 30 days
     const token = signTokenPayload({ ownerId, role: 'guest', name: 'Workshop Session', exp });
     const { profiles, settings } = ensureOwnerProfilesAndSettings(ownerId);
+    const db = getDb();
+    const projects = (db.slidingWindowProjects || [])
+      .filter(p => p.ownerId === ownerId)
+      .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
     res.json({
       success: true,
       token,
       identity: { ownerId, role: 'guest', name: 'Workshop Session' },
       profiles,
       settings,
+      projects,
     });
   });
 
@@ -952,12 +975,14 @@ export function registerSlidingWindowRoutes(
   });
 
   // --------------------------------------------------------------------------
-  // SERVER-SIDE CALCULATION ENDPOINT (Open for Free & Premium Users — No Login)
+  // SERVER-SIDE CALCULATION ENDPOINT (Open for Free, Guest & Premium Users)
   // --------------------------------------------------------------------------
 
-  app.post('/api/sliding-window/calculate', requireIdentity, (req, res) => {
-    const identity: SlidingWindowIdentity = (req as any).slidingIdentity;
-    const { profiles } = ensureOwnerProfilesAndSettings(identity.ownerId);
+  app.post('/api/sliding-window/calculate', (req, res) => {
+    const identity = resolveIdentity(req);
+    const profiles: FabricationProfile[] = identity
+      ? ensureOwnerProfilesAndSettings(identity.ownerId).profiles
+      : createDefaultFabricationProfiles('guest');
     const windowsInput: SlidingWindowInput[] = Array.isArray(req.body?.windows)
       ? req.body.windows
       : req.body?.window
@@ -980,7 +1005,7 @@ export function registerSlidingWindowRoutes(
   });
 
   // --------------------------------------------------------------------------
-  // AI NOTEBOOK PHOTO SIZE SCANNER (Protected: Verified Customer Auth Required)
+  // AI NOTEBOOK PHOTO SIZE SCANNER (Open for Guest & Signed-In Workshop Users)
   // --------------------------------------------------------------------------
 
   app.get('/api/sliding-window/scan-notebook', (_req, res) => {
@@ -991,7 +1016,7 @@ export function registerSlidingWindowRoutes(
     });
   });
 
-  app.post('/api/sliding-window/scan-notebook', requireIdentity, (req, res) => {
+  app.post('/api/sliding-window/scan-notebook', (req, res) => {
     const handleScan = async (
       imageBuffer: Buffer,
       mimeType: string,

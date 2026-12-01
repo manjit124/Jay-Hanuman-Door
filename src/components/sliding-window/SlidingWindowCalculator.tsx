@@ -40,7 +40,10 @@ import {
   GLASS_THICKNESS_OPTIONS,
   WINDOW_CONFIGURATION_OPTIONS,
 } from '../../data/slidingWindowDefaults.ts';
-import { formatMeasurement } from '../../lib/slidingWindowEngine.ts';
+import {
+  calculateSlidingWindowFabrication,
+  formatMeasurement,
+} from '../../lib/slidingWindowEngine.ts';
 import {
   downloadSlidingWindowCuttingPDF,
   downloadTechnicalDrawingsPDF,
@@ -60,7 +63,6 @@ import {
   saveSlidingWindowSettingsApi,
   saveSlidingWindowProjectApi,
   deleteSlidingWindowProjectApi,
-  calculateSlidingWindowsServerApi,
   type FabricatorIdentity,
 } from '../../lib/slidingWindowApi.ts';
 import { FabricationSettingsView } from './FabricationSettingsView.tsx';
@@ -217,10 +219,12 @@ export const SlidingWindowCalculator: React.FC<SlidingWindowCalculatorProps> = (
   const [isSavingProject, setIsSavingProject] = useState<boolean>(false);
   const [isCalculatingSingle, setIsCalculatingSingle] = useState<boolean>(false);
   const [isCalculatingBulk, setIsCalculatingBulk] = useState<boolean>(false);
+  const [singleCalcError, setSingleCalcError] = useState<string | null>(null);
 
-  // Refs synced with latest user measurements
+  // Refs synced with latest user measurements & results container
   const singleWindowRef = useRef<SlidingWindowInput>(singleWindow);
   const bulkWindowsRef = useRef<SlidingWindowInput[]>(bulkWindows);
+  const singleResultSectionRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     singleWindowRef.current = singleWindow;
   }, [singleWindow]);
@@ -305,8 +309,7 @@ export const SlidingWindowCalculator: React.FC<SlidingWindowCalculatorProps> = (
         })
       );
 
-      // Do NOT pre-compute or render calculation results on load; calculations run only after
-      // verified mobile OTP login via the protected server endpoint.
+      // Workspace profiles and settings hydrated; user calculations run directly on Calculate click.
     },
     [getDefaultProfileForTrack]
   );
@@ -362,21 +365,35 @@ export const SlidingWindowCalculator: React.FC<SlidingWindowCalculatorProps> = (
     adMobService.preloadInterstitial(settings?.adSettings);
   }, [settings?.adSettings]);
 
-  const runServerSingleCalculation = async () => {
-    const winToCalc = singleWindowRef.current;
+  const runServerSingleCalculation = (
+    overrideWindow?: SlidingWindowInput,
+    overrideProfiles?: FabricationProfile[]
+  ) => {
+    const winToCalc = overrideWindow || singleWindow;
+    const activeProfiles = overrideProfiles && overrideProfiles.length > 0 ? overrideProfiles : profiles;
+    const profile =
+      activeProfiles.find(p => p.id === winToCalc.profileId) ||
+      getDefaultProfileForTrack(winToCalc.trackType, activeProfiles, userSettings) ||
+      null;
+
     setIsCalculatingSingle(true);
+    setSingleCalcError(null);
     try {
-      const results = await calculateSlidingWindowsServerApi([winToCalc]);
-      const result = results[0];
-      if (!result) {
-        showNotice('error', 'Server did not return a calculation result. Please try again.');
-        return;
-      }
+      const result = calculateSlidingWindowFabrication(winToCalc, profile);
       setSingleResult(result);
       if (!result.isValid) {
-        showNotice('error', result.errors[0] || 'Check window inputs and profile rules.');
+        const msg = result.errors[0] || 'Check window inputs and profile rules.';
+        setSingleCalcError(msg);
+        showNotice('error', msg);
       } else {
+        setSingleCalcError(null);
         showNotice('success', `Calculated fabrication cutting sizes for ${winToCalc.windowNumber}.`);
+        // Smoothly bring the cutting report into view on mobile screens
+        window.setTimeout(() => {
+          if (window.innerWidth < 1024 && singleResultSectionRef.current) {
+            singleResultSectionRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }
+        }, 60);
         // Non-intrusive post-calculation interstitial (strictly respects 3-min frequency cap and Premium status)
         window.setTimeout(() => {
           adMobService
@@ -385,14 +402,16 @@ export const SlidingWindowCalculator: React.FC<SlidingWindowCalculatorProps> = (
         }, 350);
       }
     } catch (err: any) {
-      showNotice('error', err?.message || 'Could not calculate fabrication cutting sizes.');
+      const msg = err?.message || 'Could not calculate fabrication cutting sizes.';
+      setSingleCalcError(msg);
+      showNotice('error', msg);
     } finally {
       setIsCalculatingSingle(false);
     }
   };
 
   const handleCalculateSingleWindow = () => {
-    void runServerSingleCalculation();
+    runServerSingleCalculation(singleWindow);
   };
 
   const handleAddSingleToBulk = () => {
@@ -459,14 +478,12 @@ export const SlidingWindowCalculator: React.FC<SlidingWindowCalculatorProps> = (
     });
   };
 
-  const runServerBulkSingleCalculation = async (id: string, openDrawingAfter = false) => {
-    const target = bulkWindowsRef.current.find(w => w.id === id);
+  const runServerBulkSingleCalculation = (id: string, openDrawingAfter = false) => {
+    const target = bulkWindows.find(w => w.id === id) || bulkWindowsRef.current.find(w => w.id === id);
     if (!target) return;
     setIsCalculatingBulk(true);
     try {
-      const results = await calculateSlidingWindowsServerApi([target]);
-      const calc = results[0];
-      if (!calc) return;
+      const calc = calculateSlidingWindowFabrication(target, resolveProfile(target));
       setBulkResultsById(prev => ({ ...prev, [id]: calc }));
       if (!calc.isValid) {
         showNotice('error', `${target.windowNumber}: ${calc.errors[0]}`);
@@ -483,11 +500,11 @@ export const SlidingWindowCalculator: React.FC<SlidingWindowCalculatorProps> = (
   };
 
   const handleCalculateBulkSingle = (id: string) => {
-    void runServerBulkSingleCalculation(id, false);
+    runServerBulkSingleCalculation(id, false);
   };
 
   const handleOpenBulkDrawing = (id: string) => {
-    void runServerBulkSingleCalculation(id, true);
+    runServerBulkSingleCalculation(id, true);
   };
 
   const handleExportAllDrawings = async (resultsList: SlidingWindowCalculationResult[], projName: string, custName: string) => {
@@ -509,18 +526,17 @@ export const SlidingWindowCalculator: React.FC<SlidingWindowCalculatorProps> = (
     }
   };
 
-  const runServerBulkAllCalculation = async () => {
-    const windowsList = bulkWindowsRef.current;
+  const runServerBulkAllCalculation = () => {
+    const windowsList = bulkWindows.length > 0 ? bulkWindows : bulkWindowsRef.current;
     if (windowsList.length === 0) return;
     setIsCalculatingBulk(true);
     try {
-      const results = await calculateSlidingWindowsServerApi(windowsList);
       const nextMap: Record<string, SlidingWindowCalculationResult> = {};
       let validCount = 0;
       let errorCount = 0;
-      results.forEach((calc, idx) => {
-        const winId = calc.windowId || windowsList[idx]?.id;
-        if (winId) nextMap[winId] = calc;
+      windowsList.forEach(win => {
+        const calc = calculateSlidingWindowFabrication(win, resolveProfile(win));
+        nextMap[win.id] = calc;
         if (calc.isValid) validCount++;
         else errorCount++;
       });
@@ -548,7 +564,7 @@ export const SlidingWindowCalculator: React.FC<SlidingWindowCalculatorProps> = (
   };
 
   const handleCalculateBulkAll = () => {
-    void runServerBulkAllCalculation();
+    runServerBulkAllCalculation();
   };
 
   const orderedBulkResults = useMemo(() => {
@@ -567,7 +583,7 @@ export const SlidingWindowCalculator: React.FC<SlidingWindowCalculatorProps> = (
     setShowNotebookScanner(true);
   };
 
-  // Handle confirmed measurements from AI Notebook Photo Scanner -> Server Calculation Engine
+  // Handle confirmed measurements from AI Notebook Photo Scanner -> Calculation Engine
   const handleNotebookScanConfirmed = async (payload: {
     projectName: string;
     customerName: string;
@@ -586,43 +602,38 @@ export const SlidingWindowCalculator: React.FC<SlidingWindowCalculatorProps> = (
     setShowNotebookScanner(false);
     setActiveTab('bulk');
 
-    const computeScanned = async () => {
-      try {
-        const results = await calculateSlidingWindowsServerApi(payload.windows);
-        const nextMap: Record<string, SlidingWindowCalculationResult> = {};
-        let validCount = 0;
-        let invalidCount = 0;
-        results.forEach((calc, idx) => {
-          const winId = calc.windowId || payload.windows[idx]?.id;
-          if (winId) nextMap[winId] = calc;
-          if (calc.isValid) validCount++;
-          else invalidCount++;
-        });
-        setBulkResultsById(nextMap);
-        if (payload.windows.length === 1 && nextMap[payload.windows[0].id]) {
-          setSingleResult(nextMap[payload.windows[0].id]);
-        }
-        if (invalidCount > 0) {
-          showNotice(
-            'error',
-            `Loaded ${payload.windows.length} scanned windows: ${validCount} calculated, ${invalidCount} need size/rule review.`
-          );
-        } else {
-          showNotice(
-            'success',
-            `Calculated ${validCount} verified window${
-              validCount === 1 ? '' : 's'
-            } from ${payload.notebookScan.pages.length} notebook page${
-              payload.notebookScan.pages.length === 1 ? '' : 's'
-            }. Click Save Project to store photos & cutting list.`
-          );
-        }
-      } catch (err: any) {
-        showNotice('error', err?.message || 'Could not calculate scanned windows.');
+    try {
+      const nextMap: Record<string, SlidingWindowCalculationResult> = {};
+      let validCount = 0;
+      let invalidCount = 0;
+      payload.windows.forEach(win => {
+        const calc = calculateSlidingWindowFabrication(win, resolveProfile(win));
+        nextMap[win.id] = calc;
+        if (calc.isValid) validCount++;
+        else invalidCount++;
+      });
+      setBulkResultsById(nextMap);
+      if (payload.windows.length === 1 && nextMap[payload.windows[0].id]) {
+        setSingleResult(nextMap[payload.windows[0].id]);
       }
-    };
-
-    await computeScanned();
+      if (invalidCount > 0) {
+        showNotice(
+          'error',
+          `Loaded ${payload.windows.length} scanned windows: ${validCount} calculated, ${invalidCount} need size/rule review.`
+        );
+      } else {
+        showNotice(
+          'success',
+          `Calculated ${validCount} verified window${
+            validCount === 1 ? '' : 's'
+          } from ${payload.notebookScan.pages.length} notebook page${
+            payload.notebookScan.pages.length === 1 ? '' : 's'
+          }. Click Save Project to store photos & cutting list.`
+        );
+      }
+    } catch (err: any) {
+      showNotice('error', err?.message || 'Could not calculate scanned windows.');
+    }
   };
 
   // Save Project (works from either Single or Bulk tab)
@@ -684,11 +695,10 @@ export const SlidingWindowCalculator: React.FC<SlidingWindowCalculatorProps> = (
     setIsSavingProfile(true);
     try {
       const updated = await updateFabricationProfileApi(id, updates);
-      setProfiles(prev => prev.map(p => (p.id === id ? updated : p)));
-      if (singleWindow.profileId === id) {
-        if (singleResult) {
-          void runServerSingleCalculation();
-        }
+      const nextProfiles = profiles.map(p => (p.id === id ? updated : p));
+      setProfiles(nextProfiles);
+      if (singleWindow.profileId === id && singleResult) {
+        runServerSingleCalculation(singleWindow, nextProfiles);
       }
       showNotice('success', `Saved changes to "${updated.name}". Old saved projects remain unchanged.`);
     } catch (err: any) {
@@ -752,11 +762,10 @@ export const SlidingWindowCalculator: React.FC<SlidingWindowCalculatorProps> = (
     setIsSavingProfile(true);
     try {
       const reset = await resetFabricationProfileApi(id);
-      setProfiles(prev => prev.map(p => (p.id === id ? reset : p)));
-      if (singleWindow.profileId === id) {
-        if (singleResult) {
-          void runServerSingleCalculation();
-        }
+      const nextProfiles = profiles.map(p => (p.id === id ? reset : p));
+      setProfiles(nextProfiles);
+      if (singleWindow.profileId === id && singleResult) {
+        runServerSingleCalculation(singleWindow, nextProfiles);
       }
       showNotice('success', `Reset "${reset.name}" to standard factory defaults.`);
     } catch (err: any) {
@@ -1424,6 +1433,12 @@ export const SlidingWindowCalculator: React.FC<SlidingWindowCalculatorProps> = (
 
                 {/* Primary Actions */}
                 <div className="pt-2 space-y-2.5">
+                  {singleCalcError && (
+                    <div className="px-3 py-2 rounded-lg bg-[#FEF3F2] border border-[#FECDCA] text-xs text-[#B42318] flex items-start gap-2">
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <span>{singleCalcError}</span>
+                    </div>
+                  )}
                   <button
                     id="btn-calculate-single-window"
                     type="button"
@@ -1459,7 +1474,7 @@ export const SlidingWindowCalculator: React.FC<SlidingWindowCalculatorProps> = (
             </div>
 
             {/* Right Column: Calculation Report (Section 8) */}
-            <div className="lg:col-span-7">
+            <div ref={singleResultSectionRef} className="lg:col-span-7">
               {singleResult ? (
                 <CuttingListReportView
                   results={[singleResult]}
