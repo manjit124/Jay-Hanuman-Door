@@ -49,6 +49,7 @@ import {
   downloadTechnicalDrawingsPDF,
   exportSlidingWindowExcelCSV,
 } from '../../lib/slidingWindowExport.ts';
+import { getWorkspaceDeviceId } from '../../lib/api.ts';
 import {
   initOrLoadSlidingWorkspace,
   loginFabricatorAccount,
@@ -62,7 +63,15 @@ import {
   deleteFabricationProfileApi,
   saveSlidingWindowSettingsApi,
   saveSlidingWindowProjectApi,
+  updateSlidingWindowProjectApi,
   deleteSlidingWindowProjectApi,
+  loadLocalSlidingProjects,
+  saveLocalSlidingProjects,
+  mergeSlidingProjects,
+  loadLocalSlidingProfiles,
+  saveLocalSlidingProfiles,
+  loadLocalSlidingSettings,
+  saveLocalSlidingSettings,
   type FabricatorIdentity,
 } from '../../lib/slidingWindowApi.ts';
 import { FabricationSettingsView } from './FabricationSettingsView.tsx';
@@ -104,21 +113,36 @@ export const SlidingWindowCalculator: React.FC<SlidingWindowCalculatorProps> = (
   currentCustomer,
   onRequireCalculationLogin,
 }) => {
-  // Workspace Persistence & Auth State
+  const deviceScopeId = useMemo(() => `guest:${getWorkspaceDeviceId()}`, []);
+
+  // Workspace Persistence & Auth State (hydrates immediately from persistent device storage)
   const [loadingWorkspace, setLoadingWorkspace] = useState<boolean>(true);
-  const [identity, setIdentity] = useState<FabricatorIdentity | null>(null);
-  const [profiles, setProfiles] = useState<FabricationProfile[]>(() =>
-    createDefaultFabricationProfiles('guest')
-  );
-  const [userSettings, setUserSettings] = useState<SlidingWindowUserSettings>({
-    ownerId: 'guest',
-    defaultUnit: 'inch',
-    default2TrackProfileId: 'profile-2-track-standard',
-    default3TrackProfileId: 'profile-3-track-standard',
-    showMmReference: true,
-    updatedAt: new Date().toISOString(),
+  const [identity, setIdentity] = useState<FabricatorIdentity | null>(() => ({
+    ownerId: deviceScopeId,
+    role: 'guest',
+    name: 'Guest Fabricator',
+  }));
+  const [profiles, setProfiles] = useState<FabricationProfile[]>(() => {
+    const localProfiles = loadLocalSlidingProfiles(deviceScopeId);
+    return localProfiles.length > 0 ? localProfiles : createDefaultFabricationProfiles(deviceScopeId);
   });
-  const [savedProjects, setSavedProjects] = useState<SlidingWindowProject[]>([]);
+  const [userSettings, setUserSettings] = useState<SlidingWindowUserSettings>(() => {
+    const localSettings = loadLocalSlidingSettings(deviceScopeId);
+    return (
+      localSettings || {
+        ownerId: deviceScopeId,
+        defaultUnit: 'inch',
+        default2TrackProfileId: 'profile-2-track-standard',
+        default3TrackProfileId: 'profile-3-track-standard',
+        showMmReference: true,
+        updatedAt: new Date().toISOString(),
+      }
+    );
+  });
+  const [savedProjects, setSavedProjects] = useState<SlidingWindowProject[]>(() =>
+    loadLocalSlidingProjects(deviceScopeId)
+  );
+  const [editingProjectId, setEditingProjectId] = useState<string | null>(null);
 
   // Active Navigation Tab
   const [activeTab, setActiveTabState] = useState<WorkspaceTab>(initialTab);
@@ -272,14 +296,23 @@ export const SlidingWindowCalculator: React.FC<SlidingWindowCalculatorProps> = (
       settings: SlidingWindowUserSettings;
       projects: SlidingWindowProject[];
     }) => {
+      const scopeKey = payload.identity?.ownerId || deviceScopeId;
       const loadedProfiles =
         payload.profiles && payload.profiles.length > 0
           ? payload.profiles
-          : createDefaultFabricationProfiles(payload.identity?.ownerId || 'guest');
+          : createDefaultFabricationProfiles(scopeKey);
+      const localProjects = loadLocalSlidingProjects(scopeKey);
+      const mergedProjects = mergeSlidingProjects(payload.projects || [], localProjects);
+
       setIdentity(payload.identity);
       setProfiles(loadedProfiles);
       setUserSettings(payload.settings);
-      setSavedProjects(payload.projects || []);
+      setSavedProjects(mergedProjects);
+
+      // Keep local device cache synced so projects & settings reopen cleanly even offline
+      saveLocalSlidingProfiles(loadedProfiles, scopeKey);
+      saveLocalSlidingSettings(payload.settings, scopeKey);
+      saveLocalSlidingProjects(mergedProjects, scopeKey);
 
       const def2 = getDefaultProfileForTrack('2-track', loadedProfiles, payload.settings);
       const def3 = getDefaultProfileForTrack('3-track', loadedProfiles, payload.settings);
@@ -311,7 +344,7 @@ export const SlidingWindowCalculator: React.FC<SlidingWindowCalculatorProps> = (
 
       // Workspace profiles and settings hydrated; user calculations run directly on Calculate click.
     },
-    [getDefaultProfileForTrack]
+    [deviceScopeId, getDefaultProfileForTrack]
   );
 
   useEffect(() => {
@@ -323,18 +356,21 @@ export const SlidingWindowCalculator: React.FC<SlidingWindowCalculatorProps> = (
           setLoadingWorkspace(false);
         }
       })
-      .catch(err => {
+      .catch(() => {
         if (mounted) {
           setLoadingWorkspace(false);
-          const fallbackDefaults = createDefaultFabricationProfiles('guest');
-          setProfiles(fallbackDefaults);
-          showNotice('error', err?.message || 'Offline mode active: loaded default fabrication rules.');
+          // Stay cleanly on persistent local device workspace without showing an error banner
+          const localProfiles = loadLocalSlidingProfiles(deviceScopeId);
+          if (localProfiles.length === 0) {
+            setProfiles(createDefaultFabricationProfiles(deviceScopeId));
+          }
+          setSavedProjects(loadLocalSlidingProjects(deviceScopeId));
         }
       });
     return () => {
       mounted = false;
     };
-  }, []);
+  }, [deviceScopeId]);
 
   // Resolve profile helper
   const resolveProfile = useCallback(
@@ -636,19 +672,80 @@ export const SlidingWindowCalculator: React.FC<SlidingWindowCalculatorProps> = (
     }
   };
 
-  // Save Project (works from either Single or Bulk tab)
-  const handleSaveProject = async (windowsToSave: SlidingWindowInput[]) => {
+  const activeScopeKey = identity?.ownerId || deviceScopeId;
+
+  const buildLocalProjectRecord = (
+    windowsToSave: SlidingWindowInput[],
+    existingProject?: SlidingWindowProject | null
+  ): SlidingWindowProject => {
+    const profileSnapshots: Record<string, FabricationProfile> = {};
+    const results: SlidingWindowCalculationResult[] = windowsToSave.map(win => {
+      const matchedProfile = resolveProfile(win);
+      if (matchedProfile && !profileSnapshots[matchedProfile.id]) {
+        profileSnapshots[matchedProfile.id] = JSON.parse(JSON.stringify(matchedProfile));
+      }
+      return calculateSlidingWindowFabrication(win, matchedProfile);
+    });
+    const now = new Date().toISOString();
+    return {
+      id: existingProject?.id || `swp-local-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      ownerId: activeScopeKey,
+      projectName: projectName.trim() || 'Window Fabrication Project',
+      customerName: customerName.trim(),
+      defaultUnit: userSettings.defaultUnit || 'inch',
+      windows: windowsToSave.map(w => ({ ...w })),
+      results,
+      profileSnapshots,
+      ...(activeNotebookScan ? { notebookScan: activeNotebookScan } : {}),
+      createdAt: existingProject?.createdAt || now,
+      updatedAt: now,
+    };
+  };
+
+  // Save or Update Project (works from either Single or Bulk tab, online OR offline)
+  const handleSaveProject = async (
+    windowsToSave: SlidingWindowInput[],
+    mode: 'auto' | 'new' = 'auto'
+  ) => {
     if (windowsToSave.length === 0) return;
     setIsSavingProject(true);
+    const targetEditId = mode === 'new' ? null : editingProjectId;
+    const existingToUpdate = targetEditId
+      ? savedProjects.find(p => p.id === targetEditId) || null
+      : null;
+
+    const payload = {
+      projectName: projectName.trim() || 'Window Fabrication Project',
+      customerName: customerName.trim(),
+      defaultUnit: userSettings.defaultUnit || 'inch',
+      windows: windowsToSave,
+      notebookScan: activeNotebookScan || undefined,
+    };
+
     try {
-      const saved = await saveSlidingWindowProjectApi({
-        projectName: projectName.trim() || 'Window Fabrication Project',
-        customerName: customerName.trim(),
-        defaultUnit: userSettings.defaultUnit || 'inch',
-        windows: windowsToSave,
-        notebookScan: activeNotebookScan || undefined,
+      let saved: SlidingWindowProject;
+      let savedOfflineOnly = false;
+
+      try {
+        if (existingToUpdate && !existingToUpdate.id.startsWith('swp-local-')) {
+          saved = await updateSlidingWindowProjectApi(existingToUpdate.id, payload);
+        } else {
+          saved = await saveSlidingWindowProjectApi(payload);
+        }
+      } catch {
+        // Backend unavailable (offline or stale deployment) -> save complete locked snapshot locally on device
+        saved = buildLocalProjectRecord(windowsToSave, existingToUpdate);
+        savedOfflineOnly = true;
+      }
+
+      setSavedProjects(prev => {
+        const filtered = prev.filter(p => p.id !== saved.id);
+        const next = [saved, ...filtered];
+        saveLocalSlidingProjects(next, activeScopeKey);
+        return next;
       });
-      setSavedProjects(prev => [saved, ...prev]);
+      setEditingProjectId(saved.id);
+
       // Sync bulk results if saving bulk windows
       if (windowsToSave === bulkWindows) {
         const resMap: Record<string, SlidingWindowCalculationResult> = {};
@@ -657,9 +754,12 @@ export const SlidingWindowCalculator: React.FC<SlidingWindowCalculatorProps> = (
         });
         setBulkResultsById(resMap);
       }
+
+      const actionLabel = existingToUpdate ? 'Updated' : 'Saved';
+      const storageLabel = savedOfflineOnly ? ' on this device' : '';
       showNotice(
         'success',
-        `Saved project "${saved.projectName}" (${saved.results.length} window${
+        `${actionLabel} project "${saved.projectName}"${storageLabel} (${saved.results.length} window${
           saved.results.length === 1 ? '' : 's'
         })${
           saved.notebookScan
@@ -676,12 +776,37 @@ export const SlidingWindowCalculator: React.FC<SlidingWindowCalculatorProps> = (
     }
   };
 
-  // Profile Management Handlers (Section 5 & 6)
+  // Profile Management Handlers (Section 5 & 6 — works online and offline)
   const handleCreateProfile = async (payload: Partial<FabricationProfile>) => {
     setIsSavingProfile(true);
     try {
-      const created = await createFabricationProfileApi(payload);
-      setProfiles(prev => [...prev, created]);
+      let created: FabricationProfile;
+      try {
+        created = await createFabricationProfileApi(payload);
+      } catch {
+        const now = new Date().toISOString();
+        const trackType: SlidingTrackType = payload.trackType === '3-track' ? '3-track' : '2-track';
+        const baseDefault =
+          getDefaultProfileForTrack(trackType, createDefaultFabricationProfiles(activeScopeKey)) ||
+          profiles[0];
+        created = {
+          ...baseDefault,
+          ...payload,
+          id: `profile-local-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          ownerId: activeScopeKey,
+          name: (payload.name || `Custom ${trackType} Profile`).trim(),
+          trackType,
+          isDefault: false,
+          isSystemSeed: false,
+          createdAt: now,
+          updatedAt: now,
+        };
+      }
+      setProfiles(prev => {
+        const next = [...prev, created];
+        saveLocalSlidingProfiles(next, activeScopeKey);
+        return next;
+      });
       setSelectedSettingsProfileId(created.id);
       showNotice('success', `Created new profile "${created.name}".`);
     } catch (err: any) {
@@ -694,9 +819,22 @@ export const SlidingWindowCalculator: React.FC<SlidingWindowCalculatorProps> = (
   const handleUpdateProfile = async (id: string, updates: Partial<FabricationProfile>) => {
     setIsSavingProfile(true);
     try {
-      const updated = await updateFabricationProfileApi(id, updates);
+      let updated: FabricationProfile;
+      try {
+        updated = await updateFabricationProfileApi(id, updates);
+      } catch {
+        const existing = profiles.find(p => p.id === id);
+        if (!existing) throw new Error('Profile not found.');
+        updated = {
+          ...existing,
+          ...updates,
+          id: existing.id,
+          updatedAt: new Date().toISOString(),
+        };
+      }
       const nextProfiles = profiles.map(p => (p.id === id ? updated : p));
       setProfiles(nextProfiles);
+      saveLocalSlidingProfiles(nextProfiles, activeScopeKey);
       if (singleWindow.profileId === id && singleResult) {
         runServerSingleCalculation(singleWindow, nextProfiles);
       }
@@ -711,8 +849,28 @@ export const SlidingWindowCalculator: React.FC<SlidingWindowCalculatorProps> = (
   const handleDuplicateProfile = async (id: string, newName?: string) => {
     setIsSavingProfile(true);
     try {
-      const copy = await duplicateFabricationProfileApi(id, newName);
-      setProfiles(prev => [...prev, copy]);
+      let copy: FabricationProfile;
+      try {
+        copy = await duplicateFabricationProfileApi(id, newName);
+      } catch {
+        const source = profiles.find(p => p.id === id);
+        if (!source) throw new Error('Source profile not found.');
+        const now = new Date().toISOString();
+        copy = {
+          ...JSON.parse(JSON.stringify(source)),
+          id: `profile-local-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          name: (newName || `${source.name} (Copy)`).trim(),
+          isDefault: false,
+          isSystemSeed: false,
+          createdAt: now,
+          updatedAt: now,
+        };
+      }
+      setProfiles(prev => {
+        const next = [...prev, copy];
+        saveLocalSlidingProfiles(next, activeScopeKey);
+        return next;
+      });
       setSelectedSettingsProfileId(copy.id);
       showNotice('success', `Duplicated profile as "${copy.name}".`);
     } catch (err: any) {
@@ -725,8 +883,20 @@ export const SlidingWindowCalculator: React.FC<SlidingWindowCalculatorProps> = (
   const handleDeleteProfile = async (id: string) => {
     setIsSavingProfile(true);
     try {
-      const remaining = await deleteFabricationProfileApi(id);
+      let remaining: FabricationProfile[];
+      try {
+        remaining = await deleteFabricationProfileApi(id);
+      } catch {
+        const target = profiles.find(p => p.id === id);
+        if (!target) throw new Error('Profile not found.');
+        const sameTrackCount = profiles.filter(p => p.trackType === target.trackType).length;
+        if (sameTrackCount <= 1) {
+          throw new Error(`At least one ${target.trackType} profile must remain active.`);
+        }
+        remaining = profiles.filter(p => p.id !== id);
+      }
       setProfiles(remaining);
+      saveLocalSlidingProfiles(remaining, activeScopeKey);
       if (selectedSettingsProfileId === id && remaining[0]) {
         setSelectedSettingsProfileId(remaining[0].id);
       }
@@ -741,16 +911,35 @@ export const SlidingWindowCalculator: React.FC<SlidingWindowCalculatorProps> = (
   const handleSetDefaultProfile = async (id: string) => {
     setIsSavingProfile(true);
     try {
-      const res = await setDefaultFabricationProfileApi(id);
-      setProfiles(res.profiles);
-      setUserSettings(prev => ({
-        ...prev,
-        default2TrackProfileId:
-          res.profile.trackType === '2-track' ? res.profile.id : prev.default2TrackProfileId,
-        default3TrackProfileId:
-          res.profile.trackType === '3-track' ? res.profile.id : prev.default3TrackProfileId,
-      }));
-      showNotice('success', `"${res.profile.name}" is now your default ${res.profile.trackType} profile.`);
+      let updatedProfile: FabricationProfile;
+      let nextProfiles: FabricationProfile[];
+      try {
+        const res = await setDefaultFabricationProfileApi(id);
+        updatedProfile = res.profile;
+        nextProfiles = res.profiles;
+      } catch {
+        const target = profiles.find(p => p.id === id);
+        if (!target) throw new Error('Profile not found.');
+        updatedProfile = { ...target, isDefault: true, updatedAt: new Date().toISOString() };
+        nextProfiles = profiles.map(p =>
+          p.trackType === target.trackType ? { ...p, isDefault: p.id === id } : p
+        );
+      }
+      setProfiles(nextProfiles);
+      saveLocalSlidingProfiles(nextProfiles, activeScopeKey);
+      setUserSettings(prev => {
+        const nextSettings: SlidingWindowUserSettings = {
+          ...prev,
+          default2TrackProfileId:
+            updatedProfile.trackType === '2-track' ? updatedProfile.id : prev.default2TrackProfileId,
+          default3TrackProfileId:
+            updatedProfile.trackType === '3-track' ? updatedProfile.id : prev.default3TrackProfileId,
+          updatedAt: new Date().toISOString(),
+        };
+        saveLocalSlidingSettings(nextSettings, activeScopeKey);
+        return nextSettings;
+      });
+      showNotice('success', `"${updatedProfile.name}" is now your default ${updatedProfile.trackType} profile.`);
     } catch (err: any) {
       showNotice('error', err?.message || 'Could not set default profile.');
     } finally {
@@ -761,9 +950,28 @@ export const SlidingWindowCalculator: React.FC<SlidingWindowCalculatorProps> = (
   const handleResetProfile = async (id: string) => {
     setIsSavingProfile(true);
     try {
-      const reset = await resetFabricationProfileApi(id);
+      let reset: FabricationProfile;
+      try {
+        reset = await resetFabricationProfileApi(id);
+      } catch {
+        const existing = profiles.find(p => p.id === id);
+        if (!existing) throw new Error('Profile not found.');
+        const factory = createDefaultFabricationProfiles(activeScopeKey).find(
+          p => p.trackType === existing.trackType
+        );
+        if (!factory) throw new Error('Factory defaults not found.');
+        reset = {
+          ...factory,
+          id: existing.id,
+          name: existing.name,
+          isDefault: existing.isDefault,
+          createdAt: existing.createdAt,
+          updatedAt: new Date().toISOString(),
+        };
+      }
       const nextProfiles = profiles.map(p => (p.id === id ? reset : p));
       setProfiles(nextProfiles);
+      saveLocalSlidingProfiles(nextProfiles, activeScopeKey);
       if (singleWindow.profileId === id && singleResult) {
         runServerSingleCalculation(singleWindow, nextProfiles);
       }
@@ -777,7 +985,11 @@ export const SlidingWindowCalculator: React.FC<SlidingWindowCalculatorProps> = (
 
   const handleToggleMmReference = async () => {
     const nextVal = !userSettings.showMmReference;
-    setUserSettings(prev => ({ ...prev, showMmReference: nextVal }));
+    setUserSettings(prev => {
+      const next = { ...prev, showMmReference: nextVal, updatedAt: new Date().toISOString() };
+      saveLocalSlidingSettings(next, activeScopeKey);
+      return next;
+    });
     try {
       await saveSlidingWindowSettingsApi({ showMmReference: nextVal });
     } catch {
@@ -831,9 +1043,16 @@ export const SlidingWindowCalculator: React.FC<SlidingWindowCalculatorProps> = (
 
   const handleDeleteSavedProject = async (id: string) => {
     try {
-      await deleteSlidingWindowProjectApi(id);
-      setSavedProjects(prev => prev.filter(p => p.id !== id));
+      if (!id.startsWith('swp-local-')) {
+        await deleteSlidingWindowProjectApi(id).catch(() => {});
+      }
+      setSavedProjects(prev => {
+        const next = prev.filter(p => p.id !== id);
+        saveLocalSlidingProjects(next, activeScopeKey);
+        return next;
+      });
       if (viewingProject?.id === id) setViewingProject(null);
+      if (editingProjectId === id) setEditingProjectId(null);
       showNotice('success', 'Saved project deleted.');
     } catch (err: any) {
       showNotice('error', err?.message || 'Could not delete project.');
@@ -841,17 +1060,23 @@ export const SlidingWindowCalculator: React.FC<SlidingWindowCalculatorProps> = (
   };
 
   const handleLoadProjectIntoBulk = (proj: SlidingWindowProject) => {
+    setEditingProjectId(proj.id);
     setProjectName(proj.projectName);
     setCustomerName(proj.customerName || '');
-    setBulkWindows(proj.windows.map(w => ({ ...w })));
+    const clonedWindows = proj.windows.map(w => ({ ...w }));
+    setBulkWindows(clonedWindows);
     setActiveNotebookScan(proj.notebookScan || null);
     const map: Record<string, SlidingWindowCalculationResult> = {};
     proj.results.forEach(r => {
       map[r.windowId] = r;
     });
     setBulkResultsById(map);
+    if (clonedWindows.length === 1) {
+      setSingleWindow(clonedWindows[0]);
+      setSingleResult(proj.results[0] || null);
+    }
     setActiveTab('bulk');
-    showNotice('success', `Loaded "${proj.projectName}" into Bulk Windows workspace.`);
+    showNotice('success', `Loaded "${proj.projectName}" for editing. Click Save Project to update it.`);
   };
 
   const singleTrackProfiles = profiles.filter(p => p.trackType === singleWindow.trackType);
@@ -1588,6 +1813,33 @@ export const SlidingWindowCalculator: React.FC<SlidingWindowCalculatorProps> = (
               </div>
             )}
 
+            {/* Editing Existing Saved Project Indicator */}
+            {editingProjectId && (
+              <div className="bg-[#FFFBEB] border border-[#FCD34D] rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-[#92400E]">
+                <span>
+                  Editing saved project <strong>{projectName || 'Untitled'}</strong>. Clicking{' '}
+                  <strong>Save Project</strong> will update it in place.
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={isSavingProject}
+                    onClick={() => handleSaveProject(bulkWindows, 'new')}
+                    className="px-2.5 py-1 rounded-md bg-white hover:bg-[#FEF3C7] text-[#92400E] border border-[#F59E0B]/50 text-[11px] font-bold cursor-pointer"
+                  >
+                    Save as New Copy
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditingProjectId(null)}
+                    className="px-2 py-1 rounded-md text-[11px] font-semibold text-[#78350F] hover:underline cursor-pointer"
+                  >
+                    Detach
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Project Metadata Bar */}
             <div className="bg-[#F8F8F6] border border-[#E5E5E5] rounded-xl p-4 grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
@@ -1810,7 +2062,7 @@ export const SlidingWindowCalculator: React.FC<SlidingWindowCalculatorProps> = (
                         onClick={() => handleLoadProjectIntoBulk(proj)}
                         className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-[#F8F8F6] text-[#1A1A1A] border border-[#E5E5E5] text-xs font-semibold cursor-pointer"
                       >
-                        Load
+                        Edit / Load
                       </button>
                       <button
                         type="button"

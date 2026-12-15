@@ -179,7 +179,7 @@ export const NotebookPhotoScannerModal: React.FC<NotebookPhotoScannerModalProps>
   const [pages, setPages] = useState<ScannedPageState[]>([]);
   const [activePageId, setActivePageId] = useState<string | null>(null);
   const [rows, setRows] = useState<NotebookExtractedRow[]>([]);
-  const [modelUsed, setModelUsed] = useState<string>('gemini-4-hydrogen');
+  const [modelUsed, setModelUsed] = useState<string>('gemini-3.1-flash-lite');
 
   const [scanProjectName, setScanProjectName] = useState<string>(initialProjectName || '');
   const [scanCustomerName, setScanCustomerName] = useState<string>(initialCustomerName || '');
@@ -316,7 +316,7 @@ export const NotebookPhotoScannerModal: React.FC<NotebookPhotoScannerModalProps>
           defaultUnit,
         });
 
-        setModelUsed(res.modelUsed || 'gemini-4-hydrogen');
+        setModelUsed(res.modelUsed || 'gemini-3.1-flash-lite');
 
         const pageRecord: ScannedPageState = {
           ...res.page,
@@ -596,21 +596,23 @@ export const NotebookPhotoScannerModal: React.FC<NotebookPhotoScannerModalProps>
       aria-modal="true"
       aria-label="AI Notebook Photo Size Scanner"
     >
-      {/* Hidden File Inputs: Mobile Rear Camera & Gallery Upload */}
+      {/* Hidden File Inputs: Mobile Rear Camera & Gallery Upload (sr-only for reliable Android WebView trigger) */}
       <input
         ref={cameraInputRef}
         type="file"
         accept="image/*"
         capture="environment"
-        className="hidden"
+        className="sr-only"
+        tabIndex={-1}
         onChange={e => void processFiles(e.target.files)}
       />
       <input
         ref={uploadInputRef}
         type="file"
-        accept="image/jpeg,image/jpg,image/png,image/heic,image/heif,image/webp,.heic,.heif"
+        accept="image/*,image/jpeg,image/jpg,image/png,image/heic,image/heif,image/webp,.heic,.heif"
         multiple
-        className="hidden"
+        className="sr-only"
+        tabIndex={-1}
         onChange={e => void processFiles(e.target.files)}
       />
 
@@ -703,18 +705,30 @@ export const NotebookPhotoScannerModal: React.FC<NotebookPhotoScannerModalProps>
 
             {/* Scan Error Notice */}
             {scanError && (
-              <div className="mt-3 p-3 rounded-lg bg-[#FEF3F2] border border-[#FECDCA] text-xs text-[#B42318] flex items-start justify-between gap-2">
-                <div className="flex items-start gap-2">
-                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span>{scanError}</span>
+              <div className="mt-3 p-3 rounded-lg bg-[#FEF3F2] border border-[#FECDCA] text-xs text-[#B42318] space-y-2">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{scanError}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setScanError(null)}
+                    className="p-0.5 hover:opacity-70 cursor-pointer shrink-0"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setScanError(null)}
-                  className="p-0.5 hover:opacity-70 cursor-pointer"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
+                <div className="flex flex-wrap items-center gap-2 pl-6">
+                  <button
+                    type="button"
+                    onClick={handleAddManualRow}
+                    className="px-2.5 py-1.5 rounded-md bg-white hover:bg-[#FFF7E3] text-[#1A1A1A] border border-[#FECDCA] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3 text-[#C89211]" />
+                    Enter Measurements Manually Instead
+                  </button>
+                </div>
               </div>
             )}
           </div>

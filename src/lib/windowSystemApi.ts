@@ -79,18 +79,65 @@ export async function fetchPublicWindowSystems(): Promise<{
   };
 }
 
-export async function fetchSavedWindowSystemCalcs(): Promise<SavedWindowSystemCalculation[]> {
-  const url = resolveUrl('/api/window-systems/saved');
-  const res = await fetch(url, {
-    method: 'GET',
-    credentials: url.startsWith('/') ? 'include' : 'omit',
-    headers: workspaceHeaders(false),
-  });
-  const data = await parseJsonSafe(res);
-  if (!res.ok || !data?.success) {
-    throw new Error(data?.error || 'Failed to load saved cutting lists.');
+function getLocalWindowSystemStorageKey(): string {
+  const deviceId = (getWorkspaceDeviceId() || 'guest').replace(/[^a-zA-Z0-9_-]/g, '_');
+  return `wcp_ws_saved_v1_${deviceId}`;
+}
+
+function readLocalSavedWindowSystemCalcs(): SavedWindowSystemCalculation[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(getLocalWindowSystemStorageKey());
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
   }
-  return Array.isArray(data.savedCalculations) ? data.savedCalculations : [];
+}
+
+function writeLocalSavedWindowSystemCalcs(items: SavedWindowSystemCalculation[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(getLocalWindowSystemStorageKey(), JSON.stringify(items.slice(0, 100)));
+  } catch {}
+}
+
+function mergeSavedWindowSystemCalcs(
+  serverItems: SavedWindowSystemCalculation[],
+  localItems: SavedWindowSystemCalculation[]
+): SavedWindowSystemCalculation[] {
+  const byId = new Map<string, SavedWindowSystemCalculation>();
+  for (const item of localItems) {
+    if (item?.id) byId.set(item.id, item);
+  }
+  for (const item of serverItems) {
+    if (item?.id) byId.set(item.id, item);
+  }
+  return Array.from(byId.values()).sort(
+    (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+  );
+}
+
+export async function fetchSavedWindowSystemCalcs(): Promise<SavedWindowSystemCalculation[]> {
+  const localItems = readLocalSavedWindowSystemCalcs();
+  try {
+    const url = resolveUrl('/api/window-systems/saved');
+    const res = await fetch(url, {
+      method: 'GET',
+      credentials: url.startsWith('/') ? 'include' : 'omit',
+      headers: workspaceHeaders(false),
+    });
+    const data = await parseJsonSafe(res);
+    if (res.ok && data?.success && Array.isArray(data.savedCalculations)) {
+      const merged = mergeSavedWindowSystemCalcs(data.savedCalculations, localItems);
+      writeLocalSavedWindowSystemCalcs(merged);
+      return merged;
+    }
+  } catch {
+    // Fallback cleanly to local device workspace when backend is unavailable
+  }
+  return localItems;
 }
 
 export async function saveWindowSystemCalculation(payload: {
@@ -98,30 +145,55 @@ export async function saveWindowSystemCalculation(payload: {
   customerName: string;
   result: WindowSystemCalculationResult;
 }): Promise<SavedWindowSystemCalculation> {
-  const url = resolveUrl('/api/window-systems/saved');
-  const res = await fetch(url, {
-    method: 'POST',
-    credentials: url.startsWith('/') ? 'include' : 'omit',
-    headers: workspaceHeaders(true),
-    body: JSON.stringify(payload),
-  });
-  const data = await parseJsonSafe(res);
-  if (!res.ok || !data?.success) {
-    throw new Error(data?.error || 'Failed to save cutting list.');
+  try {
+    const url = resolveUrl('/api/window-systems/saved');
+    const res = await fetch(url, {
+      method: 'POST',
+      credentials: url.startsWith('/') ? 'include' : 'omit',
+      headers: workspaceHeaders(true),
+      body: JSON.stringify(payload),
+    });
+    const data = await parseJsonSafe(res);
+    if (res.ok && data?.success && data.savedCalculation) {
+      const merged = mergeSavedWindowSystemCalcs([data.savedCalculation], readLocalSavedWindowSystemCalcs());
+      writeLocalSavedWindowSystemCalcs(merged);
+      return data.savedCalculation;
+    }
+  } catch {
+    // Fall back to local device persistence below
   }
-  return data.savedCalculation;
+
+  const now = new Date().toISOString();
+  const localRecord: SavedWindowSystemCalculation = {
+    id: `wsc-local-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    customerId: `guest:${getWorkspaceDeviceId()}`,
+    systemId: payload.result.systemId,
+    systemName: payload.result.systemName,
+    categoryId: payload.result.categoryId,
+    projectName: payload.projectName,
+    customerName: payload.customerName,
+    result: payload.result,
+    createdAt: now,
+    updatedAt: now,
+  };
+  const next = [localRecord, ...readLocalSavedWindowSystemCalcs().filter(i => i.id !== localRecord.id)];
+  writeLocalSavedWindowSystemCalcs(next);
+  return localRecord;
 }
 
 export async function deleteSavedWindowSystemCalc(id: string): Promise<void> {
-  const url = resolveUrl(`/api/window-systems/saved/${encodeURIComponent(id)}`);
-  const res = await fetch(url, {
-    method: 'DELETE',
-    credentials: url.startsWith('/') ? 'include' : 'omit',
-    headers: workspaceHeaders(false),
-  });
-  const data = await parseJsonSafe(res);
-  if (!res.ok || !data?.success) {
-    throw new Error(data?.error || 'Failed to delete saved cutting list.');
+  const next = readLocalSavedWindowSystemCalcs().filter(i => i.id !== id);
+  writeLocalSavedWindowSystemCalcs(next);
+  if (id.startsWith('wsc-local-')) return;
+  try {
+    const url = resolveUrl(`/api/window-systems/saved/${encodeURIComponent(id)}`);
+    await fetch(url, {
+      method: 'DELETE',
+      credentials: url.startsWith('/') ? 'include' : 'omit',
+      headers: workspaceHeaders(false),
+    });
+  } catch {
+    // Local deletion already succeeded
   }
 }
 

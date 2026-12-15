@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -122,6 +122,7 @@ export const WindowSystemCalculatorView: React.FC<WindowSystemCalculatorViewProp
   const [saveError, setSaveError] = useState<string | null>(null);
   const [savedList, setSavedList] = useState<SavedWindowSystemCalculation[]>([]);
   const [showSavedList, setShowSavedList] = useState<boolean>(false);
+  const resultSectionRef = useRef<HTMLDivElement | null>(null);
 
   // Sync defaults when switching systems
   useEffect(() => {
@@ -173,6 +174,12 @@ export const WindowSystemCalculatorView: React.FC<WindowSystemCalculatorViewProp
     });
 
     setResult(calc);
+
+    window.setTimeout(() => {
+      if (typeof window !== 'undefined' && window.innerWidth < 1024 && resultSectionRef.current) {
+        resultSectionRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    }, 60);
 
     if (calc.status === 'calculated') {
       // Trigger AdMob interstitial according to existing frequency rules (skipped automatically for verified Premium)
@@ -650,7 +657,7 @@ export const WindowSystemCalculatorView: React.FC<WindowSystemCalculatorViewProp
         </div>
 
         {/* RIGHT: RESULTS / SETUP REQUIRED / QUOTATION PANEL */}
-        <div className="lg:col-span-7 space-y-4">
+        <div ref={resultSectionRef} className="lg:col-span-7 space-y-4">
           {!result ? (
             <div className="bg-white border border-[#E2E8F0] rounded-2xl p-6 sm:p-8 text-center space-y-3">
               <div className="w-28 mx-auto rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] p-2.5">

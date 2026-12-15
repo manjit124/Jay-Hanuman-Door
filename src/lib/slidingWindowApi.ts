@@ -91,7 +91,10 @@ function formatSlidingApiError(status: number, parsed: any, path: string): strin
   const errorCode = typeof parsed?.errorCode === 'string' ? parsed.errorCode : '';
 
   if (status === 404) {
-    return `Scanning API route (${path}) was not found on the server (HTTP 404). Please verify the latest backend deployment is active.`;
+    if (path.includes('scan-notebook')) {
+      return 'AI Notebook Photo Scanner backend is not yet active on the connected server (HTTP 404). Please deploy the latest Cloud Run backend or use "Add Window Manually" below to calculate offline.';
+    }
+    return `API route (${path}) was not found on the server (HTTP 404). Please verify the latest backend deployment is active.`;
   }
   if (status === 413 || errorCode === 'IMAGE_TOO_LARGE') {
     return serverMsg || 'Notebook photo is too large (max 15 MB). Please take a smaller photo and try again.';
@@ -155,6 +158,11 @@ async function swFetch<T>(
       method: init.method || 'GET',
       message: err?.message || String(err),
     });
+    if (path.includes('scan-notebook')) {
+      throw new Error(
+        'Could not reach the AI Notebook Photo Scanner backend server. Check your internet connection and retry, or use "Add Window Manually" below to enter measurements offline.'
+      );
+    }
     throw new Error(
       err?.message && !String(err.message).toLowerCase().includes('failed to fetch')
         ? err.message
@@ -456,6 +464,45 @@ export async function saveSlidingWindowProjectApi(payload: {
   }
 }
 
+export async function updateSlidingWindowProjectApi(
+  id: string,
+  payload: {
+    projectName: string;
+    customerName: string;
+    defaultUnit: WindowMeasurementUnit;
+    windows: SlidingWindowInput[];
+    notebookScan?: NotebookScanProjectRecord;
+  }
+): Promise<SlidingWindowProject> {
+  if (!inMemoryFabricatorToken && !getAdminToken()) {
+    await initOrLoadSlidingWorkspace().catch(() => {});
+  }
+  try {
+    const res = await swFetch<{ success: true; project: SlidingWindowProject }>(
+      `/api/sliding-window/projects/${encodeURIComponent(id)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      }
+    );
+    return res.project;
+  } catch (err: any) {
+    if (err?.errorCode === 'FABRICATOR_AUTH_REQUIRED') {
+      inMemoryFabricatorToken = null;
+      await initOrLoadSlidingWorkspace();
+      const retry = await swFetch<{ success: true; project: SlidingWindowProject }>(
+        `/api/sliding-window/projects/${encodeURIComponent(id)}`,
+        {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        }
+      );
+      return retry.project;
+    }
+    throw err;
+  }
+}
+
 export async function deleteSlidingWindowProjectApi(id: string): Promise<void> {
   if (!inMemoryFabricatorToken && !getAdminToken()) {
     await initOrLoadSlidingWorkspace().catch(() => {});
@@ -463,6 +510,121 @@ export async function deleteSlidingWindowProjectApi(id: string): Promise<void> {
   await swFetch<{ success: true }>(`/api/sliding-window/projects/${encodeURIComponent(id)}`, {
     method: 'DELETE',
   });
+}
+
+// ============================================================================
+// PERSISTENT DEVICE-SCOPED LOCAL WORKSPACE CACHE (OFFLINE & BACKEND-FALLBACK)
+// ============================================================================
+
+function getLocalStoragePrefix(scopeKey?: string): string {
+  const cleanScope = (scopeKey || getWorkspaceDeviceId() || 'guest').replace(/[^a-zA-Z0-9_-]/g, '_');
+  return `wcp_sw_v1_${cleanScope}`;
+}
+
+export function loadLocalSlidingProjects(scopeKey?: string): SlidingWindowProject[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(`${getLocalStoragePrefix(scopeKey)}_projects`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalSlidingProjects(projects: SlidingWindowProject[], scopeKey?: string): void {
+  if (typeof window === 'undefined') return;
+  const key = `${getLocalStoragePrefix(scopeKey)}_projects`;
+  try {
+    localStorage.setItem(key, JSON.stringify(projects.slice(0, 100)));
+  } catch {
+    // If localStorage quota is exceeded due to large base64 notebook photo previews,
+    // compact oversized inline data URLs while preserving all measurements, results & metadata.
+    try {
+      const compacted = projects.slice(0, 100).map(proj => {
+        if (!proj.notebookScan?.pages?.length) return proj;
+        return {
+          ...proj,
+          notebookScan: {
+            ...proj.notebookScan,
+            pages: proj.notebookScan.pages.map(page =>
+              page.photoUrl && page.photoUrl.startsWith('data:') && page.photoUrl.length > 100_000
+                ? { ...page, photoUrl: '' }
+                : page
+            ),
+          },
+        };
+      });
+      localStorage.setItem(key, JSON.stringify(compacted));
+    } catch {
+      // Ignore storage quota failures on restricted environments
+    }
+  }
+}
+
+export function mergeSlidingProjects(
+  serverProjects: SlidingWindowProject[],
+  localProjects: SlidingWindowProject[]
+): SlidingWindowProject[] {
+  const byId = new Map<string, SlidingWindowProject>();
+  for (const proj of localProjects) {
+    if (proj?.id) byId.set(proj.id, proj);
+  }
+  for (const proj of serverProjects) {
+    if (!proj?.id) continue;
+    const existing = byId.get(proj.id);
+    if (!existing) {
+      byId.set(proj.id, proj);
+    } else {
+      const existingTs = new Date(existing.updatedAt || existing.createdAt || 0).getTime();
+      const serverTs = new Date(proj.updatedAt || proj.createdAt || 0).getTime();
+      byId.set(proj.id, serverTs >= existingTs ? proj : existing);
+    }
+  }
+  return Array.from(byId.values()).sort(
+    (a, b) =>
+      new Date(b.updatedAt || b.createdAt || 0).getTime() -
+      new Date(a.updatedAt || a.createdAt || 0).getTime()
+  );
+}
+
+export function loadLocalSlidingProfiles(scopeKey?: string): FabricationProfile[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(`${getLocalStoragePrefix(scopeKey)}_profiles`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalSlidingProfiles(profiles: FabricationProfile[], scopeKey?: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(`${getLocalStoragePrefix(scopeKey)}_profiles`, JSON.stringify(profiles));
+  } catch {}
+}
+
+export function loadLocalSlidingSettings(scopeKey?: string): SlidingWindowUserSettings | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(`${getLocalStoragePrefix(scopeKey)}_settings`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveLocalSlidingSettings(settings: SlidingWindowUserSettings, scopeKey?: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(`${getLocalStoragePrefix(scopeKey)}_settings`, JSON.stringify(settings));
+  } catch {}
 }
 
 export async function calculateSlidingWindowsServerApi(
@@ -552,11 +714,8 @@ export async function scanNotebookPhotoApi(
     defaultUnit?: WindowMeasurementUnit;
   }
 ): Promise<ScanNotebookResponse> {
-  // Ensure a valid fabricator or admin session exists before uploading
-  if (!inMemoryFabricatorToken && !getAdminToken()) {
-    await initOrLoadSlidingWorkspace();
-  }
-
+  // POST /api/sliding-window/scan-notebook is open to guest & signed-in fabricators without OTP
+  // or mandatory guest-auth bootstrap, so upload directly and only retry if a legacy token check fails.
   try {
     const res = await swFetch<ScanNotebookResponse>(
       '/api/sliding-window/scan-notebook',
@@ -568,10 +727,10 @@ export async function scanNotebookPhotoApi(
     );
     return validateScanNotebookResponse(res);
   } catch (err: any) {
-    // Recover seamlessly once if server restarted and invalidated an older guest fabricator token
-    if (err?.errorCode === 'FABRICATOR_AUTH_REQUIRED') {
+    // Recover seamlessly once if an older backend revision required a guest fabricator token
+    if (err?.errorCode === 'FABRICATOR_AUTH_REQUIRED' || err?.status === 401) {
       inMemoryFabricatorToken = null;
-      await initOrLoadSlidingWorkspace();
+      await initOrLoadSlidingWorkspace().catch(() => {});
       const retryRes = await swFetch<ScanNotebookResponse>(
         '/api/sliding-window/scan-notebook',
         {

@@ -1330,6 +1330,113 @@ export function registerSlidingWindowRoutes(
     }
   });
 
+  app.put('/api/sliding-window/projects/:id', requireIdentity, (req, res) => {
+    try {
+      const identity: SlidingWindowIdentity = (req as any).slidingIdentity;
+      const { profiles } = ensureOwnerProfilesAndSettings(identity.ownerId);
+      const db = getDb();
+      if (!Array.isArray(db.slidingWindowProjects)) db.slidingWindowProjects = [];
+
+      const existingIdx = db.slidingWindowProjects.findIndex(
+        p => p.id === req.params.id && p.ownerId === identity.ownerId
+      );
+      if (existingIdx === -1) {
+        return res.status(404).json({ success: false, error: 'Saved project not found in your workspace.' });
+      }
+
+      const existing = db.slidingWindowProjects[existingIdx];
+      const body = req.body || {};
+      const projectName =
+        typeof body.projectName === 'string' && body.projectName.trim()
+          ? body.projectName.trim().slice(0, 120)
+          : existing.projectName;
+      const customerName =
+        typeof body.customerName === 'string'
+          ? body.customerName.trim().slice(0, 120)
+          : existing.customerName;
+      const rawWindows: SlidingWindowInput[] = Array.isArray(body.windows) ? body.windows : [];
+
+      if (rawWindows.length === 0) {
+        return res.status(400).json({ success: false, error: 'Add at least one window before updating a project.' });
+      }
+      if (rawWindows.length > 250) {
+        return res.status(400).json({ success: false, error: 'Maximum 250 windows per project.' });
+      }
+
+      const profileSnapshots: Record<string, FabricationProfile> = {};
+      const results: SlidingWindowCalculationResult[] = rawWindows.map((win, idx) => {
+        const sanitizedWin: SlidingWindowInput = {
+          id: typeof win.id === 'string' && win.id ? win.id : `win-${idx + 1}`,
+          windowNumber:
+            typeof win.windowNumber === 'string' && win.windowNumber.trim()
+              ? win.windowNumber.trim().slice(0, 40)
+              : `W-${idx + 1}`,
+          width: Number(win.width),
+          height: Number(win.height),
+          unit: isValidUnit(win.unit) ? win.unit : 'inch',
+          trackType: isValidTrackType(win.trackType) ? win.trackType : '2-track',
+          configuration:
+            typeof win.configuration === 'string' && win.configuration.trim()
+              ? win.configuration.trim().slice(0, 100)
+              : '2 Glass Panels',
+          glassThickness:
+            typeof win.glassThickness === 'string' && win.glassThickness.trim()
+              ? win.glassThickness.trim().slice(0, 60)
+              : '5mm Clear / Toughened',
+          mosquitoNetRequired: Boolean(win.mosquitoNetRequired),
+          profileId: typeof win.profileId === 'string' ? win.profileId : undefined,
+          notes: typeof win.notes === 'string' ? win.notes.trim().slice(0, 200) : undefined,
+        };
+
+        const matchedProfile =
+          profiles.find(p => p.id === sanitizedWin.profileId) ||
+          (sanitizedWin.profileId ? existing.profileSnapshots?.[sanitizedWin.profileId] : undefined) ||
+          profiles.find(p => p.trackType === sanitizedWin.trackType && p.isDefault) ||
+          profiles.find(p => p.trackType === sanitizedWin.trackType);
+
+        if (matchedProfile && !profileSnapshots[matchedProfile.id]) {
+          profileSnapshots[matchedProfile.id] = JSON.parse(JSON.stringify(matchedProfile));
+        }
+
+        return calculateSlidingWindowFabrication(sanitizedWin, matchedProfile);
+      });
+
+      const now = new Date().toISOString();
+      const sanitizedNotebookScan =
+        body.notebookScan !== undefined
+          ? sanitizeNotebookScanPayload(body.notebookScan)
+          : existing.notebookScan;
+
+      const updatedProject: SlidingWindowProject = {
+        ...existing,
+        projectName,
+        customerName,
+        defaultUnit: isValidUnit(body.defaultUnit) ? body.defaultUnit : existing.defaultUnit,
+        windows: rawWindows,
+        results,
+        profileSnapshots,
+        ...(sanitizedNotebookScan ? { notebookScan: sanitizedNotebookScan } : {}),
+        updatedAt: now,
+      };
+      if (!sanitizedNotebookScan && 'notebookScan' in updatedProject) {
+        delete updatedProject.notebookScan;
+      }
+
+      db.slidingWindowProjects[existingIdx] = updatedProject;
+      saveDb(db, {
+        entity: 'sliding_window_project',
+        action: 'update',
+        targetId: updatedProject.id,
+        targetName: updatedProject.projectName,
+        details: `Updated ${rawWindows.length} window calculations for ${identity.ownerId}`,
+      });
+
+      return res.json({ success: true, project: updatedProject });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Failed to update window project.' });
+    }
+  });
+
   app.delete('/api/sliding-window/projects/:id', requireIdentity, (req, res) => {
     const identity: SlidingWindowIdentity = (req as any).slidingIdentity;
     const db = getDb();
